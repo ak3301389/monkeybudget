@@ -23,12 +23,14 @@ class UpdateDialog extends StatefulWidget {
 
 class _UpdateDialogState extends State<UpdateDialog> {
   bool _isDownloading = false;
+  bool _installerOpened = false;
   double _progress = 0;
   String _status = '';
 
   Future<void> _startUpdate() async {
     setState(() {
       _isDownloading = true;
+      _progress = 0;
       _status = 'Скачивание...';
     });
 
@@ -49,7 +51,10 @@ class _UpdateDialogState extends State<UpdateDialog> {
       setState(() {
         // Сбрасываем флаг, иначе диалог «зависает» в состоянии загрузки
         _isDownloading = false;
-        _status = 'Открыт установщик';
+        // Установщик уже запущен: UpdateService через ~400 мс закроет
+        // приложение, чтобы не остался старый экземпляр в фоне.
+        _installerOpened = true;
+        _status = 'Открыт установщик. Приложение закроется…';
       });
     } else {
       setState(() {
@@ -108,12 +113,12 @@ class _UpdateDialogState extends State<UpdateDialog> {
         ),
       ),
       actions: [
-        if (!_isDownloading)
+        if (!_isDownloading && !_installerOpened)
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Позже'),
           ),
-        if (!_isDownloading)
+        if (!_isDownloading && !_installerOpened)
           ElevatedButton.icon(
             icon: const Icon(Icons.download),
             label: const Text('Скачать и установить'),
