@@ -115,7 +115,13 @@ if not "%check_ver%"=="%new_ver%" (
   goto :fail
 )
 
-echo v%new_major%.%new_minor%.%new_patch%.%build_num% - %comment% >> version_history.txt
+REM ===== 3b. PREPEND ENTRY TO version_history.txt (newest on top, UTF-8 without BOM) =====
+set "HISTORY_NEW=v%new_major%.%new_minor%.%new_patch%.%build_num% - %comment%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$full=[System.IO.Path]::Combine((Get-Location).Path,'version_history.txt'); $new=([string]$env:HISTORY_NEW).TrimEnd(); $nl=[string][char]13+[string][char]10; $old=''; if (Test-Path -LiteralPath $full) { $old=[System.IO.File]::ReadAllText($full,[System.Text.Encoding]::UTF8) }; [System.IO.File]::WriteAllText($full, $new + $nl + $old, (New-Object System.Text.UTF8Encoding($false))); $chk=([System.IO.File]::ReadAllLines($full,[System.Text.Encoding]::UTF8))[0]; if ($chk.TrimEnd() -ne $new) { exit 1 }; exit 0"
+if errorlevel 1 (
+  set "err=failed to prepend version entry to version_history.txt"
+  goto :fail
+)
 
 REM ===== 4. BUILD APK =====
 echo.
