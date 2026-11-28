@@ -1,0 +1,14 @@
+# Контекст проекта (Flutter + Firebase)
+- **Стек:** Flutter (Dart), Firebase (Auth / Firestore / Hosting), целевые платформы: Android и Web.
+- **Структура:**
+  - `lib/` — основной исходный код приложения (экраны в `lib/screens/`, логика, модели).
+  - `pubspec.yaml` — зависимости и версия приложения.
+  - `deploy_web.bat`, `build_and_version.bat`, `update_version.bat` — скрипты сборки, версионирования и деплоя на Firebase Hosting.
+  - `firebase.json`, `.firebaserc` — конфигурация Firebase.
+
+## Строгие правила безопасности и экономии токенов
+1. **НЕ читать секреты:** Никогда не открывай и не выводи содержимое `lib/config.dart`, `android/app/google-services.json`, `android/key.properties` и `*.keystore` / `*.jks`.
+2. **НЕ сканировать тяжёлые и служебные папки:** Игнорируй `.dart_tool/`, `build/`, `release/`, `.firebase/`, `.git/`, `android/.gradle/`, а также папки неиспользуемых платформ (`ios/`, `linux/`, `macos/`, `windows/`).
+3. **Не трогать черновики:** Не учитывай в аудите `lib/screens/__recurring_screen.dart`, если я не попрошу отдельно.
+4. **Без деплоя и сборок без команды:** Не запускай `firebase deploy`, `flutter build` и `.bat`-скрипты без моего прямого подтверждения.
+5. **Формат ответов при аудите:** Пиши кратко и по делу. Не предлагай переписывать архитектуру с нуля — указывай только реальные баги, утечки памяти/подписок, ошибки работы с Firestore и проблемы в логике расчётов.
