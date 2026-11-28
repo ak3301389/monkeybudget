@@ -49,6 +49,13 @@ class PaymentSchedule {
     return PaymentSchedule(dates: dates);
   }
 
+  /// Ограничивает день последним днём месяца,
+  /// например 31 января + 1 месяц → 28/29 февраля.
+  static DateTime _clampDayToMonth(int year, int month, int day) {
+    final lastDay = DateTime(year, month + 1, 0).day;
+    return DateTime(year, month, day > lastDay ? lastDay : day);
+  }
+
   static DateTime _addInterval(
     DateTime date,
     String frequency,
@@ -68,13 +75,23 @@ class PaymentSchedule {
         return date.add(const Duration(days: 14));
       case 'monthly':
         final targetDay = dayOfMonth ?? date.day;
-        DateTime next = DateTime(date.year, date.month, targetDay);
+        DateTime next = _clampDayToMonth(date.year, date.month, targetDay);
         if (!next.isAfter(date)) {
-          next = DateTime(date.year, date.month + interval, targetDay);
+          final targetMonth = DateTime(date.year, date.month + interval);
+          next = _clampDayToMonth(
+            targetMonth.year,
+            targetMonth.month,
+            targetDay,
+          );
         }
         return next;
       case 'yearly':
-        return DateTime(date.year + interval, date.month, date.day);
+        // 29 февраля в невисокосный год → 28 февраля
+        return _clampDayToMonth(
+          date.year + interval,
+          date.month,
+          date.day,
+        );
       default:
         return date.add(Duration(days: interval));
     }

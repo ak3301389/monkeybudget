@@ -50,6 +50,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool showNotifications = true;
   bool isDarkMode = false;
   int currentView = 0;
+  bool _isPayNowBusy = false;
 
   final List<Map<String, String>> accountColors = [
     {'name': 'Бирюзовый', 'hex': '#00897B'},
@@ -433,6 +434,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
       files.sort((a, b) => b.path.compareTo(a.path));
 
+      // Сохраняем messenger до открытия диалога: после Navigator.pop
+      // контекст диалога уже недействителен.
+      final messenger = ScaffoldMessenger.of(context);
+
       showDialog(
         context: context,
         builder: (context) {
@@ -452,7 +457,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       .restoreFromFile(files.first.path);
                   if (success) {
                     _loadData();
-                    ScaffoldMessenger.of(context).showSnackBar(
+                    messenger.showSnackBar(
                       const SnackBar(content: Text('✅ Данные восстановлены!')),
                     );
                   }
@@ -1072,6 +1077,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _pasteQrCode() {
     final qrController = TextEditingController();
+    // Сохраняем messenger до открытия диалога: после Navigator.pop
+    // контекст диалога уже недействителен.
+    final messenger = ScaffoldMessenger.of(context);
 
     showDialog(
       context: context,
@@ -1098,12 +1106,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 final scannerService = ScannerService();
                 final result = await scannerService.parseReceipt(qrData);
 
+                if (!context.mounted) return;
                 Navigator.pop(context);
 
                 if (result != null) {
                   _showScannedReceipt(result);
                 } else {
-                  ScaffoldMessenger.of(context).showSnackBar(
+                  messenger.showSnackBar(
                     const SnackBar(content: Text('Не удалось распознать чек')),
                   );
                 }
@@ -2250,6 +2259,23 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _onPayNow(Payment payment) {
+    // ⭐ Защита от двойного нажатия
+    if (_isPayNowBusy) return;
+    final stored = payments.firstWhere(
+      (p) => p.id == payment.id,
+      orElse: () => payment,
+    );
+    if (payment.status == 'paid' || stored.status == 'paid') return;
+
+    _isPayNowBusy = true;
+    try {
+      _processPaymentNow(payment);
+    } finally {
+      _isPayNowBusy = false;
+    }
+  }
+
+  void _processPaymentNow(Payment payment) {
     // ⭐ ДОХОД: только зачисление
     if (payment.isIncome) {
       final toAccount = accounts.firstWhere(

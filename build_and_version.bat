@@ -1,99 +1,195 @@
 @echo off
+setlocal EnableExtensions
 chcp 65001 >nul
 cd /d D:\APP\home_budget_mob
 
-for /f "tokens=2" %%a in ('findstr /b "version:" pubspec.yaml') do set "full_ver=%%a"
+set "PUBSPEC=pubspec.yaml"
+set "APK_SRC=build\app\outputs\flutter-apk\app-release.apk"
+set "err="
 
-for /f "tokens=1 delims=+" %%a in ("%full_ver%") do set "ver_part=%%a"
+if not exist "%PUBSPEC%" (
+  set "err=%PUBSPEC% not found in %CD%"
+  goto :fail
+)
+
+REM ===== 1. READ AND VALIDATE CURRENT VERSION =====
+set "full_ver="
+for /f "tokens=2" %%a in ('findstr /b /c:"version:" "%PUBSPEC%"') do set "full_ver=%%a"
+if "%full_ver%"=="" (
+  set "err=cannot find version line in %PUBSPEC%"
+  goto :fail
+)
+
+set "ver_part="
+set "old_build="
+for /f "tokens=1,2 delims=+" %%a in ("%full_ver%") do (
+  set "ver_part=%%a"
+  set "old_build=%%b"
+)
+if "%old_build%"=="" set "old_build=0"
+
+set "major="
+set "minor="
+set "patch="
 for /f "tokens=1-3 delims=." %%a in ("%ver_part%") do (
   set "major=%%a"
   set "minor=%%b"
   set "patch=%%c"
 )
 
-for /f "tokens=2 delims=+" %%a in ("%full_ver%") do set "old_build=%%a"
-if "%old_build%"=="" set "old_build=0"
+echo %major%.%minor%.%patch%| findstr /r /c:"^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" >nul
+if errorlevel 1 (
+  set "err=invalid version %full_ver% in %PUBSPEC% (expected X.Y.Z+N)"
+  goto :fail
+)
 
+echo %old_build%| findstr /r /c:"^[0-9][0-9]*$" >nul
+if errorlevel 1 (
+  set "err=invalid build number %old_build% in %PUBSPEC%"
+  goto :fail
+)
+
+REM ===== 2. ASK VERSION TYPE AND VALIDATE INPUT =====
 echo.
-echo Current version: %major%.%minor%.%patch%.%old_build%
+echo Current version: %major%.%minor%.%patch%+%old_build%
 echo.
-echo Vyberite tip:
+echo Vyberite tip izmeneniya:
 echo 1 - Ispravlenie (Patch)
 echo 2 - Novaya funkciya (Minor)
 echo 3 - Krupnoe izmenenie (Major)
 echo 4 - Prosto peresborka (Build)
-set /p version_type="Tip (1-4): "
+set "version_type="
+set /p "version_type=Tip (1-4 / patch / minor / major / build): "
 
-if "%version_type%"=="1" (
-  set /a patch=patch+1
-  set /a build_num=old_build+1
+REM normalizaciya vvoda: cifra ili slovo
+if /i "%version_type%"=="1" set "version_type=patch"
+if /i "%version_type%"=="2" set "version_type=minor"
+if /i "%version_type%"=="3" set "version_type=major"
+if /i "%version_type%"=="4" set "version_type=build"
+
+set "new_major=%major%"
+set "new_minor=%minor%"
+set "new_patch=%patch%"
+
+if /i "%version_type%"=="patch" (
+  set /a new_patch=patch+1
+) else if /i "%version_type%"=="minor" (
+  set /a new_minor=minor+1
+  set "new_patch=0"
+) else if /i "%version_type%"=="major" (
+  set /a new_major=major+1
+  set "new_minor=0"
+  set "new_patch=0"
+) else if /i "%version_type%"=="build" (
+  rem izmenyaetsya tolko build-nomer
+) else (
+  set "err=wrong version type input. Use 1-4 or patch/minor/major/build"
+  goto :fail
 )
-if "%version_type%"=="2" (
-  set /a minor=minor+1
-  set patch=0
-  set /a build_num=old_build+1
+
+set /a build_num=old_build+1
+if not defined build_num (
+  set "err=cannot increment build number %old_build%"
+  goto :fail
 )
-if "%version_type%"=="3" (
-  set /a major=major+1
-  set minor=0
-  set patch=0
-  set /a build_num=old_build+1
+set "new_ver=%new_major%.%new_minor%.%new_patch%+%build_num%"
+
+set "comment="
+set /p "comment=Comment: "
+
+echo.
+echo New version: %new_ver%
+echo.
+
+REM ===== 3. WRITE NEW VERSION INTO pubspec.yaml (UTF-8) =====
+powershell -NoProfile -Command "$p='%PUBSPEC%'; $t=Get-Content -LiteralPath $p -Raw -Encoding UTF8; if ($null -eq $t) { exit 1 }; $t=[regex]::Replace($t,'(?m)^version:[^\r\n]*','version: %new_ver%'); [System.IO.File]::WriteAllText($p,$t,(New-Object System.Text.UTF8Encoding($false))); exit 0"
+if errorlevel 1 (
+  set "err=failed to write version %new_ver% to %PUBSPEC%"
+  goto :fail
 )
-if "%version_type%"=="4" (
-  set /a build_num=old_build+1
+
+set "check_ver="
+for /f "tokens=2" %%a in ('findstr /b /c:"version:" "%PUBSPEC%"') do set "check_ver=%%a"
+if not "%check_ver%"=="%new_ver%" (
+  set "err=%PUBSPEC% contains version %check_ver%, expected %new_ver%"
+  goto :fail
 )
 
-set /p comment="Comment: "
+echo v%new_major%.%new_minor%.%new_patch%.%build_num% - %comment% >> version_history.txt
 
-powershell -Command "(Get-Content pubspec.yaml) -replace 'version: .*', 'version: %major%.%minor%.%patch%+%build_num%' | Set-Content pubspec.yaml"
-
-echo v%major%.%minor%.%patch%.%build_num% - %comment% >> version_history.txt
-
+REM ===== 4. BUILD APK =====
 echo.
 echo === BUILDING APK ===
 call D:\flutter\bin\flutter.bat build apk --release --no-tree-shake-icons
-
 if errorlevel 1 (
-  echo APK ERROR! But continue...
+  set "err=APK build failed"
+  goto :fail
+)
+if not exist "%APK_SRC%" (
+  set "err=APK file not found: %APK_SRC%"
+  goto :fail
 )
 
-mkdir release 2>nul
-
-set "apk_name=homebudget.v%major%.%minor%.%patch%.%build_num%.apk"
-copy "build\app\outputs\flutter-apk\app-release.apk" "release\%apk_name%"
-
+if not exist "release" mkdir "release"
+set "apk_name=homebudget.v%new_major%.%new_minor%.%new_patch%.%build_num%.apk"
+copy /y "%APK_SRC%" "release\%apk_name%" >nul
+if errorlevel 1 (
+  set "err=failed to copy APK to release\%apk_name%"
+  goto :fail
+)
+if not exist "release\%apk_name%" (
+  set "err=APK copy produced no file: release\%apk_name%"
+  goto :fail
+)
 echo Done! APK: release\%apk_name%
 
+REM ===== 5. BUILD WEB =====
 echo.
 echo === BUILDING WEB ===
 call D:\flutter\bin\flutter.bat build web --release --no-tree-shake-icons
-
 if errorlevel 1 (
-  echo WEB ERROR!
+  set "err=Web build failed"
+  goto :fail
 )
-
+if not exist "build\web\index.html" (
+  set "err=Web build output not found: build\web\index.html"
+  goto :fail
+)
 echo Done! Web: build\web\
 
+REM ===== 6. DEPLOY WEB TO FIREBASE =====
 echo.
 echo === DEPLOY TO FIREBASE ===
 call "C:\Users\33013\AppData\Roaming\npm\firebase.cmd" deploy --only hosting:monkeybudget
-
 if errorlevel 1 (
   echo FIREBASE ERROR!
 ) else (
   echo Deployed to https://monkeybudget.web.app
 )
 
+REM ===== 7. GIT PUSH =====
 echo.
 echo === GIT PUSH ===
 git add .
-git commit -m "v%major%.%minor%.%patch%+%build_num% - %comment%"
+if errorlevel 1 (
+  set "err=git add failed"
+  goto :fail
+)
+git commit -m "v%new_major%.%new_minor%.%new_patch%+%build_num% - %comment%"
+if errorlevel 1 (
+  set "err=git commit failed"
+  goto :fail
+)
 git push
+if errorlevel 1 (
+  set "err=git push failed"
+  goto :fail
+)
 
+REM ===== 8. GITHUB RELEASE =====
 echo.
 echo === GITHUB RELEASE ===
-gh release create v%major%.%minor%.%patch%+%build_num% "release\%apk_name%" --title "v%major%.%minor%.%patch%" --notes "%comment%"
-
+gh release create v%new_major%.%new_minor%.%new_patch%+%build_num% "release\%apk_name%" --title "v%new_major%.%new_minor%.%new_patch%" --notes "%comment%"
 if errorlevel 1 (
   echo RELEASE ERROR!
 ) else (
@@ -105,3 +201,10 @@ echo === ALL DONE ===
 echo APK: release\%apk_name%
 echo Web: https://monkeybudget.web.app
 pause
+exit /b 0
+
+:fail
+echo.
+echo ERROR: %err%
+pause
+exit /b 1

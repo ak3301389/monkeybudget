@@ -47,6 +47,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
 
     if (ok) {
       setState(() {
+        // Сбрасываем флаг, иначе диалог «зависает» в состоянии загрузки
+        _isDownloading = false;
         _status = 'Открыт установщик';
       });
     } else {
@@ -92,7 +94,15 @@ class _UpdateDialogState extends State<UpdateDialog> {
                 style: const TextStyle(fontSize: 12),
               ),
             ] else if (_status.isNotEmpty) ...[
-              Text(_status, style: const TextStyle(fontSize: 12, color: Colors.red)),
+              Text(
+                _status,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: _status.startsWith('Ошибка')
+                      ? Colors.red
+                      : Colors.teal,
+                ),
+              ),
             ],
           ],
         ),

@@ -40,8 +40,23 @@ class BackupService {
   // Сохранение в Firebase
   Future<bool> saveToFirebase() async {
     try {
+      // Анонимный пользователь не может писать бэкап в облако.
+      if (_userId == 'anonymous') {
+        debugPrint('Firebase save skipped: anonymous user');
+        return false;
+      }
+
       final data = storageService.exportAllData();
       final parsed = jsonDecode(data);
+
+      final accountsFull = (parsed['accounts'] as List? ?? []).toList();
+      final transactionsFull = (parsed['transactions'] as List? ?? []).toList();
+
+      // Не перезаписываем облачный бэкап пустыми локальными данными.
+      if (accountsFull.isEmpty && transactionsFull.isEmpty) {
+        debugPrint('Firebase save skipped: local data is empty');
+        return false;
+      }
 
       final expenseCategoriesFull =
           (parsed['expense_categories'] as List? ?? []).toList();
@@ -52,16 +67,14 @@ class BackupService {
 
       String? syncCode = storageService.getString('sync_code');
       if (syncCode == null || syncCode.isEmpty) {
-        if (_userId != 'anonymous') {
-          final userDoc = await _firestore
-              .collection('users')
-              .doc(_userId)
-              .collection('data')
-              .doc('backup')
-              .get();
-          if (userDoc.exists && userDoc.data()?['syncCode'] != null) {
-            syncCode = userDoc.data()!['syncCode'].toString();
-          }
+        final userDoc = await _firestore
+            .collection('users')
+            .doc(_userId)
+            .collection('data')
+            .doc('backup')
+            .get();
+        if (userDoc.exists && userDoc.data()?['syncCode'] != null) {
+          syncCode = userDoc.data()!['syncCode'].toString();
         }
         if (syncCode == null || syncCode.isEmpty) {
           syncCode = _generateSyncCode();
@@ -69,11 +82,11 @@ class BackupService {
         storageService.setString('sync_code', syncCode);
       }
 
-      final payload = {
+      final Map<String, dynamic> payload = {
         'syncCode': syncCode,
         'ownerId': _userId,
-        'transactions': parsed['transactions'] ?? [],
-        'accounts': parsed['accounts'] ?? [],
+        'transactions': transactionsFull,
+        'accounts': accountsFull,
         'expense_categories': expenseCategoriesFull,
         'income_categories': incomeCategoriesFull,
         'transfer_categories': transferCategoriesFull,
@@ -85,14 +98,18 @@ class BackupService {
         'updatedAt': DateTime.now().toIso8601String(),
       };
 
-      await _firestore
-          .collection('users')
-          .doc(_userId)
-          .collection('data')
-          .doc('backup')
-          .set(payload);
+      // Обе записи (профиль пользователя и код синхронизации) — атомарно.
+      final batch = _firestore.batch();
+      batch.set(
+          _firestore
+              .collection('users')
+              .doc(_userId)
+              .collection('data')
+              .doc('backup'),
+          payload);
+      batch.set(_firestore.collection('sync_codes').doc(syncCode), payload);
+      await batch.commit();
 
-      await _firestore.collection('sync_codes').doc(syncCode).set(payload);
       storageService.setString('last_sync_at', payload['updatedAt'] as String);
 
       return true;

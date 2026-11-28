@@ -16,8 +16,13 @@ class StorageService {
   List<Account> loadAccounts() {
     final json = prefs.getString('accounts');
     if (json == null) return [];
-    final List<dynamic> list = jsonDecode(json);
-    return list.map((a) => Account.fromJson(a)).toList();
+    try {
+      final List<dynamic> list = jsonDecode(json);
+      return list.map((a) => Account.fromJson(a)).toList();
+    } catch (_) {
+      // Битый JSON в хранилище — не роняем приложение.
+      return [];
+    }
   }
 
   // Сохранение операций
@@ -29,8 +34,12 @@ class StorageService {
   List<Transaction> loadTransactions() {
     final json = prefs.getString('transactions');
     if (json == null) return [];
-    final List<dynamic> list = jsonDecode(json);
-    return list.map((t) => Transaction.fromJson(t)).toList();
+    try {
+      final List<dynamic> list = jsonDecode(json);
+      return list.map((t) => Transaction.fromJson(t)).toList();
+    } catch (_) {
+      return [];
+    }
   }
 
   // Сохранение категорий расходов
@@ -42,8 +51,12 @@ class StorageService {
   List<Category> loadExpenseCategories() {
     final json = prefs.getString('expense_categories');
     if (json == null) return [];
-    final List<dynamic> list = jsonDecode(json);
-    return list.map((c) => Category.fromJson(c)).toList();
+    try {
+      final List<dynamic> list = jsonDecode(json);
+      return list.map((c) => Category.fromJson(c)).toList();
+    } catch (_) {
+      return [];
+    }
   }
 
   // Сохранение категорий доходов
@@ -55,8 +68,12 @@ class StorageService {
   List<Category> loadIncomeCategories() {
     final json = prefs.getString('income_categories');
     if (json == null) return [];
-    final List<dynamic> list = jsonDecode(json);
-    return list.map((c) => Category.fromJson(c)).toList();
+    try {
+      final List<dynamic> list = jsonDecode(json);
+      return list.map((c) => Category.fromJson(c)).toList();
+    } catch (_) {
+      return [];
+    }
   }
 
   // Сохранение подкатегорий расходов
@@ -68,8 +85,12 @@ class StorageService {
   List<SubCategory> loadExpenseSubCategories() {
     final json = prefs.getString('expense_subcategories');
     if (json == null) return [];
-    final List<dynamic> list = jsonDecode(json);
-    return list.map((s) => SubCategory.fromJson(s)).toList();
+    try {
+      final List<dynamic> list = jsonDecode(json);
+      return list.map((s) => SubCategory.fromJson(s)).toList();
+    } catch (_) {
+      return [];
+    }
   }
 
   // Сохранение подкатегорий доходов
@@ -81,8 +102,12 @@ class StorageService {
   List<SubCategory> loadIncomeSubCategories() {
     final json = prefs.getString('income_subcategories');
     if (json == null) return [];
-    final List<dynamic> list = jsonDecode(json);
-    return list.map((s) => SubCategory.fromJson(s)).toList();
+    try {
+      final List<dynamic> list = jsonDecode(json);
+      return list.map((s) => SubCategory.fromJson(s)).toList();
+    } catch (_) {
+      return [];
+    }
   }
 
   // Сохранение регулярных платежей (старые)
@@ -94,8 +119,12 @@ class StorageService {
   List<RecurringPayment> loadRecurringPayments() {
     final json = prefs.getString('recurring_payments');
     if (json == null) return [];
-    final List<dynamic> list = jsonDecode(json);
-    return list.map((p) => RecurringPayment.fromJson(p)).toList();
+    try {
+      final List<dynamic> list = jsonDecode(json);
+      return list.map((p) => RecurringPayment.fromJson(p)).toList();
+    } catch (_) {
+      return [];
+    }
   }
 
   // ============================================================
@@ -111,8 +140,12 @@ class StorageService {
   List<Payment> loadPayments() {
     final json = prefs.getString('payments');
     if (json == null) return [];
-    final List<dynamic> list = jsonDecode(json);
-    return list.map((p) => Payment.fromJson(p)).toList();
+    try {
+      final List<dynamic> list = jsonDecode(json);
+      return list.map((p) => Payment.fromJson(p)).toList();
+    } catch (_) {
+      return [];
+    }
   }
 
   // Настройки
@@ -158,13 +191,33 @@ class StorageService {
     return jsonEncode(data);
   }
 
-  // Полный импорт данных
+  // Полный импорт данных.
+  // Этап 1 — разобрать и проверить весь JSON, этап 2 — применить данные.
+  // Битый JSON не роняет приложение и не применяется частично.
   void importAllData(String json) {
-    final data = jsonDecode(json);
+    final pending = <void Function()>[];
+    try {
+      final decoded = jsonDecode(json);
+      if (decoded is! Map) return;
+      _collectImportOperations(Map<String, dynamic>.from(decoded), pending);
+    } catch (_) {
+      // Битый JSON или неверная структура — ничего не применяем.
+      return;
+    }
 
+    // Этап 2: применяем только полностью разобранные данные.
+    for (final apply in pending) {
+      apply();
+    }
+  }
+
+  // Этап 1 импорта: разбор JSON в список операций сохранения (без записи).
+  void _collectImportOperations(
+      Map<String, dynamic> data, List<void Function()> pending) {
     if (data['accounts'] != null) {
-      saveAccounts(
-          (data['accounts'] as List).map((a) => Account.fromJson(a)).toList());
+      final accounts =
+          (data['accounts'] as List).map((a) => Account.fromJson(a)).toList();
+      pending.add(() => saveAccounts(accounts));
     }
 
     if (data['transactions'] != null) {
@@ -176,7 +229,7 @@ class StorageService {
         }
         return Transaction.fromJson(t);
       }).toList();
-      saveTransactions(transactions);
+      pending.add(() => saveTransactions(transactions));
     }
 
     // Общий формат categories (список строк)
@@ -192,63 +245,74 @@ class StorageService {
           .toList();
 
       if (expenseCategories.isNotEmpty) {
-        saveExpenseCategories(expenseCategories);
+        pending.add(() => saveExpenseCategories(expenseCategories));
       }
-      if (incomeCategories.isNotEmpty) saveIncomeCategories(incomeCategories);
+      if (incomeCategories.isNotEmpty) {
+        pending.add(() => saveIncomeCategories(incomeCategories));
+      }
     }
 
     // Старый формат
     if (data['expense_categories'] != null) {
-      saveExpenseCategories((data['expense_categories'] as List)
+      final categories = (data['expense_categories'] as List)
           .map((c) => Category.fromJson(c))
-          .toList());
+          .toList();
+      pending.add(() => saveExpenseCategories(categories));
     }
 
     if (data['income_categories'] != null) {
-      saveIncomeCategories((data['income_categories'] as List)
+      final categories = (data['income_categories'] as List)
           .map((c) => Category.fromJson(c))
-          .toList());
+          .toList();
+      pending.add(() => saveIncomeCategories(categories));
     }
 
     if (data['expense_subcategories'] != null) {
-      saveExpenseSubCategories((data['expense_subcategories'] as List)
+      final subCategories = (data['expense_subcategories'] as List)
           .map((s) => SubCategory.fromJson(s))
-          .toList());
+          .toList();
+      pending.add(() => saveExpenseSubCategories(subCategories));
     }
 
     if (data['income_subcategories'] != null) {
-      saveIncomeSubCategories((data['income_subcategories'] as List)
+      final subCategories = (data['income_subcategories'] as List)
           .map((s) => SubCategory.fromJson(s))
-          .toList());
+          .toList();
+      pending.add(() => saveIncomeSubCategories(subCategories));
     }
 
     if (data['transfer_categories'] != null) {
-      setString('transfer_categories', jsonEncode(data['transfer_categories']));
+      final transferCategories = jsonEncode(data['transfer_categories']);
+      pending.add(() => setString('transfer_categories', transferCategories));
     }
 
     if (data['transfer_subcategories'] != null) {
-      setString(
-          'transfer_subcategories', jsonEncode(data['transfer_subcategories']));
+      final transferSubCategories = jsonEncode(data['transfer_subcategories']);
+      pending.add(
+          () => setString('transfer_subcategories', transferSubCategories));
     }
 
     // Общий формат recurring
     if (data['recurring'] != null && data['recurring_payments'] == null) {
-      saveRecurringPayments((data['recurring'] as List)
+      final recurring = (data['recurring'] as List)
           .map((p) => RecurringPayment.fromJson(p))
-          .toList());
+          .toList();
+      pending.add(() => saveRecurringPayments(recurring));
     }
 
     // Старый формат
     if (data['recurring_payments'] != null) {
-      saveRecurringPayments((data['recurring_payments'] as List)
+      final recurringPayments = (data['recurring_payments'] as List)
           .map((p) => RecurringPayment.fromJson(p))
-          .toList());
+          .toList();
+      pending.add(() => saveRecurringPayments(recurringPayments));
     }
 
     // НОВЫЕ ПЛАТЕЖИ
     if (data['payments'] != null) {
-      savePayments(
-          (data['payments'] as List).map((p) => Payment.fromJson(p)).toList());
+      final payments =
+          (data['payments'] as List).map((p) => Payment.fromJson(p)).toList();
+      pending.add(() => savePayments(payments));
     }
 
     // Подкатегории из облака (общий формат)
@@ -265,17 +329,28 @@ class StorageService {
               .contains(s.parentName))
           .toList();
 
-      if (expenseSubs.isNotEmpty) saveExpenseSubCategories(expenseSubs);
-      if (incomeSubs.isNotEmpty) saveIncomeSubCategories(incomeSubs);
+      if (expenseSubs.isNotEmpty) {
+        pending.add(() => saveExpenseSubCategories(expenseSubs));
+      }
+      if (incomeSubs.isNotEmpty) {
+        pending.add(() => saveIncomeSubCategories(incomeSubs));
+      }
     }
 
-    if (data['settings'] != null) {
-      final settings = data['settings'];
-      if (settings['currency'] != null) setCurrency(settings['currency']);
-      if (settings['showNotifications'] != null) {
-        setShowNotifications(settings['showNotifications']);
+    if (data['settings'] is Map) {
+      final settings = data['settings'] as Map;
+      if (settings['currency'] != null) {
+        final currency = settings['currency'].toString();
+        pending.add(() => setCurrency(currency));
       }
-      if (settings['isDarkMode'] != null) setIsDarkMode(settings['isDarkMode']);
+      if (settings['showNotifications'] is bool) {
+        final showNotifications = settings['showNotifications'] as bool;
+        pending.add(() => setShowNotifications(showNotifications));
+      }
+      if (settings['isDarkMode'] is bool) {
+        final isDarkMode = settings['isDarkMode'] as bool;
+        pending.add(() => setIsDarkMode(isDarkMode));
+      }
     }
   }
 

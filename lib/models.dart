@@ -1,5 +1,38 @@
 ﻿import 'package:flutter/material.dart';
 
+// ============================================================
+// БЕЗОПАСНОЕ ПРИВЕДЕНИЕ ЧИСЛОВЫХ ЗНАЧЕНИЙ ИЗ JSON
+// (поддержка num и строк, без исключений)
+// ============================================================
+
+double _asDouble(dynamic value, [double fallback = 0]) {
+  if (value is num) return value.toDouble();
+  if (value is String) {
+    final parsed = double.tryParse(value.trim().replaceAll(',', '.'));
+    if (parsed != null) return parsed;
+  }
+  return fallback;
+}
+
+int _asInt(dynamic value, [int fallback = 0]) {
+  if (value is num) return value.toInt();
+  if (value is String) {
+    final text = value.trim().replaceAll(',', '.');
+    final parsed = int.tryParse(text) ?? double.tryParse(text)?.toInt();
+    if (parsed != null) return parsed;
+  }
+  return fallback;
+}
+
+int? _asIntOrNull(dynamic value) {
+  if (value is num) return value.toInt();
+  if (value is String) {
+    final text = value.trim().replaceAll(',', '.');
+    return int.tryParse(text) ?? double.tryParse(text)?.toInt();
+  }
+  return null;
+}
+
 class Account {
   final String id;
   final String name;
@@ -72,14 +105,14 @@ class Account {
         id: json['id'] ?? DateTime.now().toString(),
         name: json['name'] ?? '',
         type: json['type'] ?? 'cash',
-        balance: (json['balance'] ?? 0).toDouble(),
-        creditLimit: (json['creditLimit'] ?? 0).toDouble(),
+        balance: _asDouble(json['balance']),
+        creditLimit: _asDouble(json['creditLimit']),
         bank: json['bank'] ?? '',
         cardNumber: json['cardNumber'] ?? '',
         color: json['color'] ?? '#4CAF50',
         icon: json['icon'] ?? 'wallet',
         iconPath: json['iconPath'],
-        order: json['order'] ?? 0,
+        order: _asInt(json['order']),
       );
 }
 
@@ -197,7 +230,7 @@ class Transaction {
 
   factory Transaction.fromJson(Map<String, dynamic> json) => Transaction(
         id: json['id'] ?? DateTime.now().toString(),
-        amount: (json['amount'] ?? 0).toDouble(),
+        amount: _asDouble(json['amount']),
         category: json['category'] ?? '',
         subCategory: json['subCategory'],
         isIncome: json['isIncome'] ?? false,
@@ -311,7 +344,7 @@ class RecurringPayment {
       RecurringPayment(
         id: json['id'] ?? DateTime.now().toString(),
         name: json['name'] ?? '',
-        amount: (json['amount'] ?? 0).toDouble(),
+        amount: _asDouble(json['amount']),
         category: json['category'] ?? '',
         subCategory: json['subCategory'],
         isIncome: json['isIncome'] ?? false,
@@ -319,9 +352,9 @@ class RecurringPayment {
         fromAccountId: json['fromAccountId'],
         paymentType: json['paymentType'],
         frequency: json['frequency'] ?? 'monthly',
-        interval: json['interval'] ?? 1,
-        dayOfWeek: json['dayOfWeek'],
-        dayOfMonth: json['dayOfMonth'],
+        interval: _asInt(json['interval'], 1),
+        dayOfWeek: _asIntOrNull(json['dayOfWeek']),
+        dayOfMonth: _asIntOrNull(json['dayOfMonth']),
         startDate: json['startDate'] != null
             ? DateTime.tryParse(json['startDate'].toString())
             : null,
@@ -431,10 +464,10 @@ class Payment {
       };
 
   factory Payment.fromJson(Map<String, dynamic> json) => Payment(
-        id: json['id'],
+        id: json['id']?.toString() ?? '',
         seriesId: json['seriesId'],
-        name: json['name'],
-        amount: (json['amount'] ?? 0).toDouble(),
+        name: json['name']?.toString() ?? '',
+        amount: _asDouble(json['amount']),
         isIncome: json['isIncome'] ?? false,
         category: json['category'] ?? '',
         subCategory: json['subCategory'],
@@ -447,7 +480,7 @@ class Payment {
             ? DateTime.tryParse(json['paidAt'].toString())
             : null,
         frequency: json['frequency'] ?? 'monthly',
-        interval: json['interval'] ?? 1,
+        interval: _asInt(json['interval'], 1),
         iconPath: json['iconPath'],
         color: json['color'],
       );

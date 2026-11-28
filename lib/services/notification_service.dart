@@ -41,7 +41,8 @@ class NotificationService {
         final when = paymentDate == today ? 'Сегодня' : 'Завтра';
 
         await _showNotification(
-          id: payment.id.hashCode,
+          // hashCode может быть отрицательным — приводим к неотрицательному id
+          id: payment.id.hashCode & 0x7fffffff,
           title: payment.name,
           body: '$when $type: ${payment.amount.toStringAsFixed(2)} ₽',
         );
