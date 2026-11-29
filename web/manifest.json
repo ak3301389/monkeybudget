@@ -1,6 +1,6 @@
 {
-    "name": "home_budget",
-    "short_name": "home_budget",
+    "name": "Бухгалтерия",
+    "short_name": "Бухгалтерия",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#ffffff",
