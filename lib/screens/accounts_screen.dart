@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models.dart';
 import 'package:flutter/foundation.dart';
-import 'dart:ui';
 
 class AccountsScreen extends StatefulWidget {
   final List<Account> accounts;
@@ -149,11 +148,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
           const SizedBox(height: 8),
         ],
       ),
-      onReorder: (oldIndex, newIndex) {
-        if (newIndex > oldIndex) {
-          newIndex -= 1;
-        }
-
+      onReorderItem: (oldIndex, newIndex) {
         final reordered = List<Account>.from(sortedAccounts);
         final moved = reordered.removeAt(oldIndex);
         reordered.insert(newIndex, moved);

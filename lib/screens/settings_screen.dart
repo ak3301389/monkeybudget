@@ -74,6 +74,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
 
       await FirebaseAuth.instance.signInWithCredential(credential);
+      if (!mounted) return;
 
       setState(() {
         _userEmail = googleUser.email;
@@ -83,6 +84,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         SnackBar(content: Text('✅ Вы вошли как ${googleUser.email}')),
       );
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('❌ Ошибка: $e')),
       );
@@ -217,10 +219,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _isBusy = true);
     try {
       final path = await widget.backupService.saveToPhone();
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('✅ Сохранено: $path')),
       );
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('❌ Ошибка: $e')),
       );
@@ -240,6 +244,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (file != null) {
         setState(() => _isBusy = true);
         final success = await widget.backupService.restoreFromFile(file.path);
+        if (!mounted) return;
         setState(() => _isBusy = false);
 
         ScaffoldMessenger.of(context).showSnackBar(
@@ -250,6 +255,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('❌ Ошибка: $e')),
       );
@@ -260,9 +266,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _isBusy = true);
     try {
       final success = await widget.backupService.saveToFirebase();
+      if (!mounted) return;
 
       if (success) {
         final code = await widget.backupService.getSyncCode();
+        if (!mounted) return;
 
         if (code != null) {
           showDialog(
@@ -302,6 +310,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('❌ Ошибка: $e')),
       );
@@ -330,6 +339,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onPressed: () async {
                 final prefs = await SharedPreferences.getInstance();
                 await prefs.setString('pin_code', pinController.text);
+                if (!context.mounted) return;
                 Navigator.pop(context);
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(content: Text('✅ PIN-код установлен')),
@@ -370,9 +380,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Navigator.pop(context);
                 setState(() => _isBusy = true);
                 final success = await widget.backupService.restoreByCode(code);
+                if (!mounted) return;
                 setState(() => _isBusy = false);
 
-                ScaffoldMessenger.of(context).showSnackBar(
+                ScaffoldMessenger.of(this.context).showSnackBar(
                   SnackBar(
                       content: Text(
                           success ? '✅ Данные загружены!' : '❌ Неверный код')),
@@ -390,6 +401,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _isBusy = true);
 
     final success = await widget.backupService.restoreFromFirebase();
+    if (!mounted) return;
 
     setState(() => _isBusy = false);
 
@@ -408,6 +420,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e) {
       history += 'Нет данных';
     }
+    if (!mounted) return;
 
     showDialog(
       context: context,

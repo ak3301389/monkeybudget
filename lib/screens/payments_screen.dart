@@ -56,14 +56,6 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     super.dispose();
   }
 
-  List<Payment> get _sortedPayments {
-    // Показываем только неоплаченные платежи (status = 'pending')
-    final filtered =
-        widget.payments.where((p) => p.status == 'pending').toList();
-    filtered.sort((a, b) => a.dueDate.compareTo(b.dueDate));
-    return filtered;
-  }
-
   // Ближайшие платежи: один (самый ранний) на каждую серию
   List<Payment> get _nearestBySeries {
     final map = <String, Payment>{};
@@ -78,15 +70,6 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     final list = map.values.toList();
     list.sort((a, b) => a.dueDate.compareTo(b.dueDate));
     return list;
-  }
-
-  Map<String, List<Payment>> get _groupedByAccount {
-    final map = <String, List<Payment>>{};
-    for (var payment in _sortedPayments) {
-      final key = payment.fromAccountId;
-      map.putIfAbsent(key, () => []).add(payment);
-    }
-    return map;
   }
 
   String _getAccountName(String accountId) {
@@ -772,6 +755,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
       ),
     );
 
+    if (!mounted) return;
     if (action == null) return;
 
     if (action == 'pay') {
@@ -799,6 +783,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
           ],
         ),
       );
+      if (!mounted) return;
       if (confirmed == true) {
         widget.onDelete(payment);
       }
@@ -809,6 +794,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
         firstDate: DateTime(2020),
         lastDate: DateTime(2100),
       );
+      if (!mounted) return;
       if (picked != null) {
         widget.onUpdate(payment, payment.copyWith(dueDate: picked));
       }
@@ -841,6 +827,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
           ],
         ),
       );
+      if (!mounted) return;
       if (newAmount != null && newAmount > 0) {
         widget.onUpdate(payment, payment.copyWith(amount: newAmount));
       }
@@ -1178,6 +1165,8 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     int customInterval = 1;
     String customUnit = 'months';
     int dayOfWeek = startDate.weekday;
+    int count = 12;
+    final countController = TextEditingController(text: count.toString());
 
     String expenseType = 'service';
 
@@ -1424,6 +1413,18 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                     }
                   },
                 ),
+                const SizedBox(height: 12),
+                if (frequency != 'once')
+                  TextField(
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Количество платежей',
+                      border: OutlineInputBorder(),
+                    ),
+                    controller: countController,
+                    onChanged: (v) =>
+                        count = (int.tryParse(v) ?? 12).clamp(1, 360),
+                  ),
               ],
             ),
           ),
@@ -1465,7 +1466,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                   frequency: effectiveFrequency,
                   interval: effectiveInterval,
                   dayOfWeek: frequency == 'weekly' ? dayOfWeek : null,
-                  count: 12,
+                  count: count,
                 );
 
                 String finalFromAccountId;
@@ -1561,6 +1562,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
           ? widget.expenseCategories.first.name
           : 'Другое';
       String expenseType = 'service'; // service | transfer | income
+      if (!mounted) return;
 
       final confirmed = await showDialog<bool>(
         context: context,
