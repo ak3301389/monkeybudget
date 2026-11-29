@@ -31,6 +31,14 @@ class PaymentSchedule {
     int count = 12,
   }) {
     final dates = <DateTime>[];
+
+    // ⭐ Разовый платёж ('once'): ровно одна дата, повторов нет.
+    // count игнорируется — иначе разовый платёж превратится в серию.
+    if (frequency == 'once') {
+      dates.add(startDate);
+      return PaymentSchedule(dates: dates);
+    }
+
     DateTime current = startDate;
 
     // Запоминаем день месяца из startDate, чтобы он не менялся
@@ -64,6 +72,9 @@ class PaymentSchedule {
     int? dayOfMonth,
   ) {
     switch (frequency) {
+      case 'once':
+        // Разовый платёж не повторяется
+        return date;
       case 'daily':
         return date.add(Duration(days: interval));
       case 'weekly':

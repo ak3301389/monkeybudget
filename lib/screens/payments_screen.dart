@@ -110,6 +110,26 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     return double.tryParse(text.replaceAll(',', '.')) ?? 0;
   }
 
+  // Человекочитаемое описание периодичности платежа
+  String _frequencyLabel(String frequency, int interval) {
+    switch (frequency) {
+      case 'once':
+        return '1-разово';
+      case 'daily':
+        return interval > 1 ? 'Каждые $interval дн.' : 'Ежедневно';
+      case 'weekly':
+        return interval > 1 ? 'Каждые $interval нед.' : 'Каждую неделю';
+      case 'biweekly':
+        return 'Раз в 2 недели';
+      case 'monthly':
+        return interval > 1 ? 'Каждые $interval мес.' : 'Каждый месяц';
+      case 'yearly':
+        return interval > 1 ? 'Каждые $interval лет' : 'Каждый год';
+      default:
+        return 'Ежемесячно';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -261,6 +281,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
         ),
         subtitle: Text(
           '$accountName • ${first.amount.toStringAsFixed(2)} ${widget.currency}\n'
+          '${_frequencyLabel(first.frequency, first.interval)} • '
           'Оплачено: $paid из $total',
           style: const TextStyle(fontSize: 12),
         ),
@@ -530,6 +551,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                     border: OutlineInputBorder(),
                   ),
                   items: const [
+                    DropdownMenuItem(value: 'once', child: Text('Разово')),
                     DropdownMenuItem(value: 'daily', child: Text('Ежедневно')),
                     DropdownMenuItem(
                         value: 'weekly', child: Text('Каждую неделю')),
@@ -583,20 +605,23 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                   ),
                 ],
                 const SizedBox(height: 12),
-                TextField(
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Интервал (1 = каждый период)',
-                    border: OutlineInputBorder(),
+                if (frequency != 'once')
+                  TextField(
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Интервал (1 = каждый период)',
+                      border: OutlineInputBorder(),
+                    ),
+                    controller:
+                        TextEditingController(text: interval.toString()),
+                    onChanged: (v) => interval = int.tryParse(v) ?? 1,
                   ),
-                  controller: TextEditingController(text: interval.toString()),
-                  onChanged: (v) => interval = int.tryParse(v) ?? 1,
-                ),
                 const SizedBox(height: 12),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(
-                    'Дата начала: ${startDate.day}.${startDate.month}.${startDate.year}',
+                    '${frequency == 'once' ? 'Дата платежа' : 'Дата начала'}: '
+                    '${startDate.day}.${startDate.month}.${startDate.year}',
                   ),
                   leading: const Icon(Icons.calendar_today),
                   onTap: () async {
@@ -610,15 +635,16 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                   },
                 ),
                 const SizedBox(height: 12),
-                TextField(
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Количество платежей',
-                    border: OutlineInputBorder(),
+                if (frequency != 'once')
+                  TextField(
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Количество платежей',
+                      border: OutlineInputBorder(),
+                    ),
+                    controller: TextEditingController(text: count.toString()),
+                    onChanged: (v) => count = int.tryParse(v) ?? 12,
                   ),
-                  controller: TextEditingController(text: count.toString()),
-                  onChanged: (v) => count = int.tryParse(v) ?? 12,
-                ),
               ],
             ),
           ),
@@ -667,7 +693,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     for (int i = 0; i < schedule.dates.length; i++) {
       widget.onAdd(Payment(
         id: '${newSeriesId}_$i',
-        seriesId: newSeriesId,
+        seriesId: effectiveFrequency == 'once' ? null : newSeriesId,
         name: newName,
         amount: newAmount,
         isIncome: first.isIncome,
@@ -887,6 +913,24 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                     ),
                   ),
                 ],
+              ],
+            ),
+            const SizedBox(height: 2),
+            Row(
+              children: [
+                Icon(
+                  payment.frequency == 'once' ? Icons.looks_one : Icons.repeat,
+                  size: 14,
+                  color: Colors.grey,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  _frequencyLabel(payment.frequency, payment.interval),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Colors.grey.shade600,
+                  ),
+                ),
               ],
             ),
           ],
@@ -1287,6 +1331,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                   initialValue: frequency,
                   decoration: const InputDecoration(labelText: 'Периодичность'),
                   items: const [
+                    DropdownMenuItem(value: 'once', child: Text('Разово')),
                     DropdownMenuItem(value: 'daily', child: Text('Ежедневно')),
                     DropdownMenuItem(
                         value: 'weekly', child: Text('Еженедельно')),
@@ -1361,7 +1406,8 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                 const SizedBox(height: 12),
                 ListTile(
                   title: Text(
-                      'Дата первого платежа: ${startDate.day}.${startDate.month}.${startDate.year}'),
+                      '${frequency == 'once' ? 'Дата платежа' : 'Дата первого платежа'}: '
+                      '${startDate.day}.${startDate.month}.${startDate.year}'),
                   leading: const Icon(Icons.calendar_today),
                   onTap: () async {
                     final date = await showDatePicker(
@@ -1443,7 +1489,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                   final date = schedule.dates[i];
                   widget.onAdd(Payment(
                     id: '${seriesId}_$i',
-                    seriesId: seriesId,
+                    seriesId: effectiveFrequency == 'once' ? null : seriesId,
                     name: name,
                     amount: amount,
                     isIncome: isIncome,
@@ -1896,6 +1942,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                   initialValue: frequency,
                   decoration: const InputDecoration(labelText: 'Периодичность'),
                   items: const [
+                    DropdownMenuItem(value: 'once', child: Text('Разово')),
                     DropdownMenuItem(value: 'daily', child: Text('Ежедневно')),
                     DropdownMenuItem(
                         value: 'weekly', child: Text('Еженедельно')),
@@ -1910,7 +1957,8 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                 const SizedBox(height: 12),
                 ListTile(
                   title: Text(
-                      'Дата первого платежа: ${startDate.day}.${startDate.month}.${startDate.year}'),
+                      '${frequency == 'once' ? 'Дата платежа' : 'Дата первого платежа'}: '
+                      '${startDate.day}.${startDate.month}.${startDate.year}'),
                   leading: const Icon(Icons.calendar_today),
                   onTap: () async {
                     final date = await showDatePicker(
