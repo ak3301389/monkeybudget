@@ -1,4 +1,11 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
 import '../services/update_service.dart';
 
 class UpdateDialog extends StatefulWidget {
@@ -22,6 +29,11 @@ class UpdateDialog extends StatefulWidget {
 }
 
 class _UpdateDialogState extends State<UpdateDialog> {
+  /// Канал с нативной частью (Android): закрытие Activity с удалением задачи
+  /// из «Недавних» после запуска системного установщика APK.
+  static const MethodChannel _updateLifecycleChannel =
+      MethodChannel('app.update/lifecycle');
+
   bool _isDownloading = false;
   bool _installerOpened = false;
   double _progress = 0;
@@ -45,14 +57,21 @@ class _UpdateDialogState extends State<UpdateDialog> {
       },
     );
 
+    // Планируем закрытие до проверки mounted: установщик уже запущен,
+    // и старый экземпляр не должен остаться в фоне, даже если диалог
+    // к этому моменту был закрыт пользователем.
+    if (ok) {
+      _scheduleCloseApp();
+    }
+
     if (!mounted) return;
 
     if (ok) {
       setState(() {
         // Сбрасываем флаг, иначе диалог «зависает» в состоянии загрузки
         _isDownloading = false;
-        // Установщик уже запущен: UpdateService через ~400 мс закроет
-        // приложение, чтобы не остался старый экземпляр в фоне.
+        // Установщик уже запущен: через ~400 мс приложение закроется
+        // и его задача будет удалена из «Недавних» (см. _scheduleCloseApp).
         _installerOpened = true;
         _status = 'Открыт установщик. Приложение закроется…';
       });
@@ -62,6 +81,38 @@ class _UpdateDialogState extends State<UpdateDialog> {
         _status = 'Ошибка. Попробуйте ещё раз';
       });
     }
+  }
+
+  /// Закрывает приложение и удаляет задачу из «Недавних» (Recents).
+  ///
+  /// `SystemNavigator.pop()` только завершает Activity — окно остаётся
+  /// в списке недавних задач. Поэтому вызываем нативный метод
+  /// `closeAndRemoveTask` (`finishAndRemoveTask()` + `exitProcess(0)`),
+  /// а если его нет — откатываемся на `SystemNavigator.pop()`/`exit(0)`.
+  void _scheduleCloseApp() {
+    if (kIsWeb) return;
+
+    // Задержка нужна, чтобы Intent установщика гарантированно стартовал
+    // и система успела вывести его на передний план.
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 400), () async {
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        try {
+          await _updateLifecycleChannel
+              .invokeMethod<void>('closeAndRemoveTask');
+          // Нативный код сам завершит Activity и процесс — выходим.
+          return;
+        } on MissingPluginException catch (e) {
+          debugPrint('⚠️ closeAndRemoveTask недоступен: $e');
+        } on PlatformException catch (e) {
+          debugPrint('⚠️ Ошибка closeAndRemoveTask: $e');
+        }
+      }
+
+      // Запасной вариант, если нативного метода нет.
+      await SystemNavigator.pop();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      exit(0);
+    }));
   }
 
   @override

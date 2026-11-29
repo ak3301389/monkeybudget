@@ -1,10 +1,6 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -13,20 +9,6 @@ import 'package:path_provider/path_provider.dart';
 class UpdateService {
   static const String repoOwner = 'ak3301389';
   static const String repoName = 'monkeybudget';
-
-  /// Закрывает текущее окно приложения после старта системного установщика.
-  ///
-  /// Иначе после установки APK в фоне остаётся «старый» экземпляр со своим
-  /// окном, и по кнопке «Открыть» в установщике может появиться второе окно.
-  static void _closeAppAfterInstallerOpened() {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
-
-    // Задержка нужна, чтобы Intent установщика гарантированно стартовал
-    // и система успела вывести его на передний план.
-    unawaited(Future<void>.delayed(const Duration(milliseconds: 400), () {
-      SystemNavigator.pop();
-    }));
-  }
 
   /// Проверяет, есть ли новая версия на GitHub
   static Future<Map<String, dynamic>?> checkForUpdate() async {
@@ -156,9 +138,9 @@ class UpdateService {
         return false;
       }
 
-      // Установщик запущен — закрываем приложение, чтобы не висел
-      // старый экземпляр в фоне. Вызывается только на Android.
-      _closeAppAfterInstallerOpened();
+      // Установщик запущен. Приложение закроет и уберёт свою задачу
+      // из «Недавних» вызывающий код (UpdateDialog._scheduleCloseApp),
+      // чтобы не висел старый экземпляр в фоне.
       return true;
     } catch (e) {
       print('❌ Ошибка скачивания/установки: $e');
