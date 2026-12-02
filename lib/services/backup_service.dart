@@ -95,6 +95,7 @@ class BackupService {
         'income_subcategories': parsed['income_subcategories'] ?? [],
         'transfer_subcategories': parsed['transfer_subcategories'] ?? [],
         'payments': parsed['payments'] ?? [],
+        'settings': parsed['settings'] ?? {},
         'updatedAt': DateTime.now().toIso8601String(),
       };
 
@@ -183,6 +184,21 @@ class BackupService {
     if (data['updatedAt'] != null) {
       storageService.setString('last_sync_at', data['updatedAt'].toString());
     }
+
+    try {
+      if (data['settings'] is Map) {
+        final settings = data['settings'] as Map;
+        if (settings['currency'] != null) {
+          final currency = settings['currency'].toString().trim();
+          if (currency.isNotEmpty) {
+            storageService.setCurrency(currency);
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Settings error: $e');
+    }
+
     try {
       final accounts = (data['accounts'] as List? ?? []);
       if (accounts.isNotEmpty) {
