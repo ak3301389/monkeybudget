@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import '../models.dart';
+import '../utils/money.dart';
 import 'payment_schedule.dart';
 import 'dart:convert';
 
@@ -91,6 +92,34 @@ class _PaymentsScreenState extends State<PaymentsScreen>
 
   double _parseAmount(String text) {
     return double.tryParse(text.replaceAll(',', '.')) ?? 0;
+  }
+
+  // ⭐ Валюты в диалогах платежей
+  String _amountCurrency(String? accountId) =>
+      getAccountCurrency(accountId, widget.accounts, fallback: widget.currency);
+
+  // Подпись суммы платежа: для кросс-валютного перевода — `100 ₽ → 1 $`
+  String _paymentAmountLabel(Payment p) {
+    final fromCur = _amountCurrency(
+        p.isIncome ? p.toAccountId : p.fromAccountId);
+    final base = formatMoney(p.amount, fromCur);
+    if (p.isIncome || p.toAmount == null) return base;
+    final toCur = _amountCurrency(p.toAccountId);
+    if (normalizeCurrency(fromCur) == normalizeCurrency(toCur)) return base;
+    return '$base → ${formatMoney(p.toAmount!, toCur)}';
+  }
+
+  bool _isCrossCurrencyTransfer({
+    required bool isIncome,
+    required String expenseType,
+    required String fromAccountId,
+    required String? toAccountId,
+  }) {
+    if (isIncome || expenseType != 'transfer' || toAccountId == null) {
+      return false;
+    }
+    return normalizeCurrency(_amountCurrency(fromAccountId)) !=
+        normalizeCurrency(_amountCurrency(toAccountId));
   }
 
   // Человекочитаемое описание периодичности платежа
@@ -263,7 +292,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
           style: const TextStyle(fontWeight: FontWeight.bold),
         ),
         subtitle: Text(
-          '$accountName • ${first.amount.toStringAsFixed(2)} ${widget.currency}\n'
+          '$accountName • ${formatMoney(first.amount, _amountCurrency(first.isIncome ? first.toAccountId : first.fromAccountId))}\n'
           '${_frequencyLabel(first.frequency, first.interval)} • '
           'Оплачено: $paid из $total',
           style: const TextStyle(fontSize: 12),
@@ -317,7 +346,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    '${p.amount.toStringAsFixed(2)} ${widget.currency}',
+                    _paymentAmountLabel(p),
                     style: TextStyle(
                       color: isPaid ? Colors.grey : Colors.teal,
                       fontWeight: FontWeight.w500,
@@ -434,7 +463,8 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                   keyboardType: TextInputType.number,
                   decoration: InputDecoration(
                     labelText: 'Сумма',
-                    prefixText: '${widget.currency} ',
+                    prefixText:
+                        '${currencySymbol(_amountCurrency(first.isIncome ? first.toAccountId : first.fromAccountId))} ',
                     border: const OutlineInputBorder(),
                   ),
                 ),
@@ -673,12 +703,18 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     );
 
     final newSeriesId = DateTime.now().millisecondsSinceEpoch.toString();
+    // Сохраняем курс кросс-валютного перевода при пересоздании серии
+    double? newToAmount;
+    if (first.toAmount != null && first.amount > 0) {
+      newToAmount = first.toAmount! * (newAmount / first.amount);
+    }
     for (int i = 0; i < schedule.dates.length; i++) {
       widget.onAdd(Payment(
         id: '${newSeriesId}_$i',
         seriesId: effectiveFrequency == 'once' ? null : newSeriesId,
         name: newName,
         amount: newAmount,
+        toAmount: newToAmount,
         isIncome: first.isIncome,
         category: selectedCategory,
         subCategory: selectedSubCategory,
@@ -810,7 +846,8 @@ class _PaymentsScreenState extends State<PaymentsScreen>
             controller: controller,
             keyboardType: TextInputType.number,
             decoration: InputDecoration(
-              prefixText: '${widget.currency} ',
+              prefixText:
+                  '${currencySymbol(_amountCurrency(payment.isIncome ? payment.toAccountId : payment.fromAccountId))} ',
               border: const OutlineInputBorder(),
             ),
           ),
@@ -829,7 +866,17 @@ class _PaymentsScreenState extends State<PaymentsScreen>
       );
       if (!mounted) return;
       if (newAmount != null && newAmount > 0) {
-        widget.onUpdate(payment, payment.copyWith(amount: newAmount));
+        // Для кросс-валютного перевода сумма зачисления масштабируется так же,
+        // чтобы курс (отношение) остался прежним.
+        double? scaledToAmount;
+        if (payment.toAmount != null && payment.amount > 0) {
+          scaledToAmount =
+              payment.toAmount! * (newAmount / payment.amount);
+        }
+        widget.onUpdate(
+          payment,
+          payment.copyWith(amount: newAmount, toAmount: scaledToAmount),
+        );
       }
     }
   }
@@ -852,7 +899,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '${payment.amount.toStringAsFixed(2)} ${widget.currency}',
+              _paymentAmountLabel(payment),
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
@@ -1106,7 +1153,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                 style: const TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             Text(
-              'Сумма: ${payment.amount.toStringAsFixed(2)} ${widget.currency}',
+              'Сумма: ${_paymentAmountLabel(payment)}',
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             Text(
@@ -1148,6 +1195,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
   void _showAddDialog() {
     final nameController = TextEditingController();
     final amountController = TextEditingController();
+    final toAmountController = TextEditingController();
 
     String fromAccountId =
         widget.accounts.isNotEmpty ? widget.accounts.first.id : '';
@@ -1247,10 +1295,30 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                   keyboardType: TextInputType.number,
                   decoration: InputDecoration(
                     labelText: 'Сумма',
-                    prefixText: '${widget.currency} ',
+                    prefixText:
+                        '${currencySymbol(_amountCurrency(isIncome ? (toAccountId ?? fromAccountId) : fromAccountId))} ',
                     border: const OutlineInputBorder(),
                   ),
                 ),
+                if (_isCrossCurrencyTransfer(
+                    isIncome: isIncome,
+                    expenseType: expenseType,
+                    fromAccountId: fromAccountId,
+                    toAccountId: toAccountId)) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: toAmountController,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText:
+                          'Сумма зачисления (${currencyName(_amountCurrency(toAccountId))})',
+                      prefixText:
+                          '${currencySymbol(_amountCurrency(toAccountId))} ',
+                      helperText: 'Сколько придёт на счёт пополнения',
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 if (!isIncome)
                   DropdownButtonFormField(
@@ -1440,6 +1508,20 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                 if (name.isEmpty || amount <= 0 || selectedCategory == null) {
                   return;
                 }
+                final crossCurrency = _isCrossCurrencyTransfer(
+                  isIncome: isIncome,
+                  expenseType: expenseType,
+                  fromAccountId: fromAccountId,
+                  toAccountId: toAccountId,
+                );
+                final rawToAmount = _parseAmount(toAmountController.text);
+                if (crossCurrency && rawToAmount <= 0) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Укажите сумму зачисления')),
+                  );
+                  return;
+                }
+                final double? toAmount = crossCurrency ? rawToAmount : null;
                 if (!isIncome &&
                     expenseType == 'transfer' &&
                     fromAccountId == toAccountId) {
@@ -1493,6 +1575,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                     seriesId: effectiveFrequency == 'once' ? null : seriesId,
                     name: name,
                     amount: amount,
+                    toAmount: toAmount,
                     isIncome: isIncome,
                     category: selectedCategory!,
                     subCategory: selectedSubCategory,
@@ -1775,6 +1858,8 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     final nameController = TextEditingController(text: payment.name);
     final amountController =
         TextEditingController(text: payment.amount.toString());
+    final toAmountController = TextEditingController(
+        text: payment.toAmount == null ? '' : payment.toAmount!.toString());
 
     String fromAccountId = payment.fromAccountId;
     String? toAccountId =
@@ -1867,10 +1952,30 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                   keyboardType: TextInputType.number,
                   decoration: InputDecoration(
                     labelText: 'Сумма',
-                    prefixText: '${widget.currency} ',
+                    prefixText:
+                        '${currencySymbol(_amountCurrency(isIncome ? (toAccountId ?? fromAccountId) : fromAccountId))} ',
                     border: const OutlineInputBorder(),
                   ),
                 ),
+                if (_isCrossCurrencyTransfer(
+                    isIncome: isIncome,
+                    expenseType: expenseType,
+                    fromAccountId: fromAccountId,
+                    toAccountId: toAccountId)) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: toAmountController,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText:
+                          'Сумма зачисления (${currencyName(_amountCurrency(toAccountId))})',
+                      prefixText:
+                          '${currencySymbol(_amountCurrency(toAccountId))} ',
+                      helperText: 'Сколько придёт на счёт пополнения',
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 if (!isIncome)
                   DropdownButtonFormField(
@@ -2004,6 +2109,21 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                   return;
                 }
 
+                final crossCurrency = _isCrossCurrencyTransfer(
+                  isIncome: isIncome,
+                  expenseType: expenseType,
+                  fromAccountId: fromAccountId,
+                  toAccountId: toAccountId,
+                );
+                final rawToAmount = _parseAmount(toAmountController.text);
+                if (crossCurrency && rawToAmount <= 0) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Укажите сумму зачисления')),
+                  );
+                  return;
+                }
+                final double? toAmount = crossCurrency ? rawToAmount : null;
+
                 final newSchedule = PaymentSchedule.fromPattern(
                   startDate: startDate,
                   frequency: frequency,
@@ -2031,6 +2151,8 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                   payment.copyWith(
                     name: name,
                     amount: amount,
+                    toAmount: toAmount,
+                    clearToAmount: !crossCurrency,
                     isIncome: isIncome,
                     category: selectedCategory!,
                     subCategory: selectedSubCategory,

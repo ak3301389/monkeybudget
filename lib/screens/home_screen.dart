@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:io';
 import '../models.dart';
+import '../utils/money.dart';
 import '../services/storage_service.dart';
 import '../services/backup_service.dart';
 import '../services/scanner_service.dart';
@@ -46,7 +47,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<SubCategory> incomeSubCategories = [];
   List<Payment> payments = [];
 
-  String currency = '₽';
+  String currency = kDefaultCurrency;
   bool showNotifications = true;
   bool isDarkMode = false;
   int currentView = 0;
@@ -247,7 +248,7 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final notificationService = NotificationService();
       await notificationService.init();
-      await notificationService.checkPayments(payments);
+      await notificationService.checkPayments(payments, accounts: accounts);
     } catch (e) {
       print('❌ Ошибка уведомлений о платежах: $e');
     }
@@ -314,7 +315,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 title: Text(p.name),
                 subtitle: Text('${isToday ? 'Сегодня' : 'Завтра'} • $type'),
                 trailing: Text(
-                  '${p.amount.toStringAsFixed(2)} $currency',
+                  formatMoney(p.amount, getPaymentCurrency(p, accounts)),
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
               );
@@ -343,7 +344,7 @@ class _HomeScreenState extends State<HomeScreen> {
       expenseSubCategories = widget.storageService.loadExpenseSubCategories();
       incomeSubCategories = widget.storageService.loadIncomeSubCategories();
       payments = widget.storageService.loadPayments();
-      currency = widget.storageService.getCurrency();
+      currency = normalizeCurrency(widget.storageService.getCurrency());
       showNotifications = widget.storageService.getShowNotifications();
       isDarkMode = widget.storageService.getIsDarkMode();
 
@@ -357,7 +358,8 @@ class _HomeScreenState extends State<HomeScreen> {
               type: 'cash',
               balance: 0,
               color: '#4CAF50',
-              icon: 'cash'),
+              icon: 'cash',
+              currency: currency),
           Account(
               id: '2',
               name: 'Дебетовая карта',
@@ -365,7 +367,8 @@ class _HomeScreenState extends State<HomeScreen> {
               balance: 0,
               bank: 'Сбербанк',
               color: '#2196F3',
-              icon: 'card'),
+              icon: 'card',
+              currency: currency),
         ];
         widget.storageService.saveAccounts(accounts);
       }
@@ -736,7 +739,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       },
                       decoration: InputDecoration(
                         labelText: 'Сумма (например: 100+50+25)',
-                        prefixText: '$currency ',
+                        prefixText:
+                            '${currencySymbol(getAccountCurrency(selectedAccountId, accounts))} ',
                         border: const OutlineInputBorder(),
                         suffixIcon: IconButton(
                           icon: const Icon(Icons.calculate),
@@ -995,6 +999,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       note: noteController.text.trim(),
                       date: selectedDate,
                       accountId: selectedAccountId,
+                      currency:
+                          getAccountCurrency(selectedAccountId, accounts),
                     ));
                     widget.storageService.saveLastAccountId(selectedAccountId);
                     widget.storageService.saveLastCategory(selectedCategory!);
@@ -1220,6 +1226,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final amountController = TextEditingController();
+    final toAmountController = TextEditingController();
     String fromAccountId = accounts.first.id;
     String toAccountId = accounts.elementAt(1).id;
     DateTime selectedDate = DateTime.now();
@@ -1231,6 +1238,9 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setState) {
+            final fromCurrency = getAccountCurrency(fromAccountId, accounts);
+            final toCurrency = getAccountCurrency(toAccountId, accounts);
+            final isCrossCurrency = fromCurrency != toCurrency;
             return AlertDialog(
               title: const Text('Перевод между счетами'),
               content: SingleChildScrollView(
@@ -1278,11 +1288,27 @@ class _HomeScreenState extends State<HomeScreen> {
                           const TextInputType.numberWithOptions(decimal: true),
                       decoration: InputDecoration(
                         labelText: 'Сумма',
-                        prefixText: '$currency ',
+                        prefixText: '${currencySymbol(fromCurrency)} ',
                         border: const OutlineInputBorder(),
                       ),
                     ),
                     const SizedBox(height: 12),
+                    if (isCrossCurrency) ...[
+                      TextField(
+                        controller: toAmountController,
+                        keyboardType:
+                            const TextInputType.numberWithOptions(decimal: true),
+                        decoration: InputDecoration(
+                          labelText:
+                              'Сумма зачисления (${currencyName(toCurrency)})',
+                          prefixText: '${currencySymbol(toCurrency)} ',
+                          helperText:
+                              'Сколько придёт на счёт в ${currencyName(toCurrency).toLowerCase()}',
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     ListTile(
                       title: Text(
                           'Дата: ${selectedDate.day}.${selectedDate.month}.${selectedDate.year}'),
@@ -1447,6 +1473,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       }
                     }
 
+                    final parsedToAmount =
+                        _parseAmount(toAmountController.text);
+
                     _addTransaction(Transaction(
                       id: DateTime.now().toString(),
                       amount: amount,
@@ -1457,6 +1486,10 @@ class _HomeScreenState extends State<HomeScreen> {
                       date: selectedDate,
                       accountId: fromAccountId,
                       toAccountId: toAccountId,
+                      currency: fromCurrency,
+                      toAmount: isCrossCurrency && parsedToAmount > 0
+                          ? parsedToAmount
+                          : null,
                     ));
 
                     Navigator.pop(context);
@@ -1480,6 +1513,7 @@ class _HomeScreenState extends State<HomeScreen> {
     String selectedColor = '#4CAF50';
     String selectedIcon = 'wallet';
     String? selectedIconPath;
+    String selectedCurrency = normalizeCurrency(currency);
 
     showDialog(
       context: context,
@@ -1514,6 +1548,30 @@ class _HomeScreenState extends State<HomeScreen> {
                         });
                       },
                     ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Валюта счёта: ${currencyName(selectedCurrency)}',
+                        style:
+                            const TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    SegmentedButton<String>(
+                      segments: supportedCurrencies
+                          .map((code) => ButtonSegment<String>(
+                                value: code,
+                                label: Text('${currencySymbol(code)} $code'),
+                              ))
+                          .toList(),
+                      selected: {selectedCurrency},
+                      onSelectionChanged: (value) {
+                        setState(() {
+                          selectedCurrency = value.first;
+                        });
+                      },
+                    ),
+
                     const SizedBox(height: 16),
                     TextField(
                       controller: nameController,
@@ -1526,7 +1584,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       keyboardType: TextInputType.number,
                       decoration: InputDecoration(
                         labelText: 'Баланс',
-                        prefixText: '$currency ',
+                        prefixText: '${currencySymbol(selectedCurrency)} ',
                         border: const OutlineInputBorder(),
                       ),
                     ),
@@ -1545,7 +1603,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         keyboardType: TextInputType.number,
                         decoration: InputDecoration(
                           labelText: 'Кредитный лимит',
-                          prefixText: '$currency ',
+                          prefixText: '${currencySymbol(selectedCurrency)} ',
                           border: const OutlineInputBorder(),
                         ),
                       ),
@@ -1671,6 +1729,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       color: selectedColor,
                       icon: selectedIcon,
                       iconPath: selectedIconPath,
+                      currency: selectedCurrency,
                     ));
                     Navigator.pop(context);
                   },
@@ -1696,6 +1755,7 @@ class _HomeScreenState extends State<HomeScreen> {
     String selectedColor = account.color;
     String selectedIcon = account.icon;
     String? selectedIconPath = account.iconPath;
+    String selectedCurrency = normalizeCurrency(account.currency);
 
     showDialog(
       context: context,
@@ -1730,6 +1790,30 @@ class _HomeScreenState extends State<HomeScreen> {
                         });
                       },
                     ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Валюта счёта: ${currencyName(selectedCurrency)}',
+                        style:
+                            const TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    SegmentedButton<String>(
+                      segments: supportedCurrencies
+                          .map((code) => ButtonSegment<String>(
+                                value: code,
+                                label: Text('${currencySymbol(code)} $code'),
+                              ))
+                          .toList(),
+                      selected: {selectedCurrency},
+                      onSelectionChanged: (value) {
+                        setState(() {
+                          selectedCurrency = value.first;
+                        });
+                      },
+                    ),
+
                     const SizedBox(height: 16),
                     TextField(
                       controller: nameController,
@@ -1742,7 +1826,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       keyboardType: TextInputType.number,
                       decoration: InputDecoration(
                         labelText: 'Баланс',
-                        prefixText: '$currency ',
+                        prefixText: '${currencySymbol(selectedCurrency)} ',
                         border: const OutlineInputBorder(),
                       ),
                     ),
@@ -1761,7 +1845,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         keyboardType: TextInputType.number,
                         decoration: InputDecoration(
                           labelText: 'Кредитный лимит',
-                          prefixText: '$currency ',
+                          prefixText: '${currencySymbol(selectedCurrency)} ',
                           border: const OutlineInputBorder(),
                         ),
                       ),
@@ -1888,6 +1972,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       icon: selectedIcon,
                       iconPath: selectedIconPath,
                       order: account.order,
+                      currency: selectedCurrency,
                     );
 
                     _updateAccount(account, updatedAccount);
@@ -1911,7 +1996,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (t.isTransfer) {
         _updateAccountBalance(t.accountId, -t.amount);
-        _updateAccountBalance(t.toAccountId!, t.amount);
+        _updateAccountBalance(t.toAccountId!, t.effectiveToAmount);
       } else {
         _updateAccountBalance(t.accountId, t.isIncome ? t.amount : -t.amount);
       }
@@ -1928,7 +2013,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (oldT.isTransfer) {
         _updateAccountBalance(oldT.accountId, oldT.amount);
         if (oldT.toAccountId != null) {
-          _updateAccountBalance(oldT.toAccountId!, -oldT.amount);
+          _updateAccountBalance(oldT.toAccountId!, -oldT.effectiveToAmount);
         }
       } else {
         _updateAccountBalance(
@@ -1939,7 +2024,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (newT.isTransfer) {
         _updateAccountBalance(newT.accountId, -newT.amount);
         if (newT.toAccountId != null) {
-          _updateAccountBalance(newT.toAccountId!, newT.amount);
+          _updateAccountBalance(newT.toAccountId!, newT.effectiveToAmount);
         }
       } else {
         _updateAccountBalance(
@@ -1965,7 +2050,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (t.isTransfer) {
         _updateAccountBalance(t.accountId, t.amount);
         if (t.toAccountId != null) {
-          _updateAccountBalance(t.toAccountId!, -t.amount);
+          _updateAccountBalance(t.toAccountId!, -t.effectiveToAmount);
         }
       } else {
         _updateAccountBalance(t.accountId, t.isIncome ? -t.amount : t.amount);
@@ -2176,7 +2261,7 @@ class _HomeScreenState extends State<HomeScreen> {
       final toIndex = accounts.indexWhere((a) => a.id == payment.toAccountId);
       if (toIndex != -1) {
         accounts[toIndex] = accounts[toIndex].copyWith(
-          balance: accounts[toIndex].balance - payment.amount,
+          balance: accounts[toIndex].balance - payment.effectiveToAmount,
         );
       }
     } else {
@@ -2194,7 +2279,7 @@ class _HomeScreenState extends State<HomeScreen> {
         final toIndex = accounts.indexWhere((a) => a.id == payment.toAccountId);
         if (toIndex != -1) {
           accounts[toIndex] = accounts[toIndex].copyWith(
-            balance: accounts[toIndex].balance - payment.amount,
+            balance: accounts[toIndex].balance - payment.effectiveToAmount,
           );
         }
       } else {
@@ -2208,13 +2293,16 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
 
-    if (payment.paidAt != null) {
+    if (payment.transactionId != null) {
+      transactions.removeWhere((t) => t.id == payment.transactionId);
+    } else if (payment.paidAt != null) {
       final paidDate = payment.paidAt!;
       final targetAccountId =
           payment.isIncome ? payment.toAccountId : payment.fromAccountId;
       final index = transactions.indexWhere((t) {
         final dateDiff = t.date.difference(paidDate).inMinutes.abs();
-        return t.amount == payment.amount &&
+        return (t.amount == payment.amount ||
+                t.amount == payment.effectiveToAmount) &&
             t.accountId == targetAccountId &&
             t.note.startsWith(payment.name) &&
             dateDiff <= 5;
@@ -2283,24 +2371,28 @@ class _HomeScreenState extends State<HomeScreen> {
         orElse: () => throw Exception('Счёт зачисления не найден'),
       );
 
+      final transactionId = DateTime.now().millisecondsSinceEpoch.toString();
+
       final updatedTo = toAccount.copyWith(
-        balance: toAccount.balance + payment.amount,
+        balance: toAccount.balance + payment.effectiveToAmount,
       );
 
       final updatedPayment = payment.copyWith(
         status: 'paid',
         paidAt: DateTime.now(),
+        transactionId: transactionId,
       );
 
       final transaction = Transaction(
-        id: DateTime.now().millisecondsSinceEpoch.toString(),
-        amount: payment.amount,
+        id: transactionId,
+        amount: payment.effectiveToAmount,
         category: payment.category,
         isIncome: true,
         note: '${payment.name} (автоматическое зачисление)',
         date: DateTime.now(),
         accountId: payment.toAccountId,
         toAccountId: null,
+        currency: toAccount.currency,
       );
 
       setState(() {
@@ -2357,20 +2449,23 @@ class _HomeScreenState extends State<HomeScreen> {
         return;
       }
 
+      final transactionId = DateTime.now().millisecondsSinceEpoch.toString();
+
       final updatedFrom = fromAccount.copyWith(
         balance: fromAccount.balance - payment.amount,
       );
       final updatedTo = toAccount.copyWith(
-        balance: toAccount.balance + payment.amount,
+        balance: toAccount.balance + payment.effectiveToAmount,
       );
 
       final updatedPayment = payment.copyWith(
         status: 'paid',
         paidAt: DateTime.now(),
+        transactionId: transactionId,
       );
 
       final transaction = Transaction(
-        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        id: transactionId,
         amount: payment.amount,
         category: payment.category,
         isIncome: false,
@@ -2378,6 +2473,8 @@ class _HomeScreenState extends State<HomeScreen> {
         date: DateTime.now(),
         accountId: payment.fromAccountId,
         toAccountId: payment.toAccountId,
+        currency: fromAccount.currency,
+        toAmount: payment.toAmount,
       );
 
       setState(() {
@@ -2429,6 +2526,8 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
+    final transactionId = DateTime.now().millisecondsSinceEpoch.toString();
+
     final updatedFrom = fromAccount.copyWith(
       balance: fromAccount.balance - payment.amount,
     );
@@ -2436,10 +2535,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final updatedPayment = payment.copyWith(
       status: 'paid',
       paidAt: DateTime.now(),
+      transactionId: transactionId,
     );
 
     final transaction = Transaction(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      id: transactionId,
       amount: payment.amount,
       category: payment.category,
       isIncome: false,
@@ -2447,6 +2547,7 @@ class _HomeScreenState extends State<HomeScreen> {
       date: DateTime.now(),
       accountId: payment.fromAccountId,
       toAccountId: null,
+      currency: fromAccount.currency,
     );
 
     setState(() {
@@ -2523,9 +2624,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // Настройки
   void _changeCurrency(String c) {
+    final code = normalizeCurrency(c);
     setState(() {
-      currency = c;
-      widget.storageService.setCurrency(c);
+      currency = code;
+      widget.storageService.setCurrency(code);
     });
   }
 
@@ -2545,7 +2647,8 @@ class _HomeScreenState extends State<HomeScreen> {
             type: 'cash',
             balance: 0,
             color: '#4CAF50',
-            icon: 'cash'),
+            icon: 'cash',
+            currency: currency),
       ];
       transactions = [];
       payments = [];

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../models.dart';
 import '../services/storage_service.dart';
+import '../utils/money.dart';
 
 class TransactionsScreen extends StatefulWidget {
   final List<Transaction> transactions;
@@ -53,23 +54,54 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   DateTime? _filterDateStart;
   DateTime? _filterDateEnd;
 
-  // ⭐ ДОБАВЛЕНО: вычисление сумм
-  double get _totalIncome {
-    return _filteredTransactions
-        .where((t) => t.isIncome && !t.isTransfer)
-        .fold(0, (sum, t) => sum + t.amount);
+  // ⭐ ДОБАВЛЕНО: вычисление сумм (с разбивкой по валютам)
+  Map<String, double> get _incomeTotals {
+    final totals = <String, double>{};
+    for (final t in _filteredTransactions) {
+      if (t.isIncome && !t.isTransfer) {
+        addToCurrencyTotals(
+            totals, getTransactionCurrency(t, widget.accounts), t.amount);
+      }
+    }
+    return totals;
   }
 
-  double get _totalExpense {
-    return _filteredTransactions
-        .where((t) => !t.isIncome && !t.isTransfer)
-        .fold(0, (sum, t) => sum + t.amount);
+  Map<String, double> get _expenseTotals {
+    final totals = <String, double>{};
+    for (final t in _filteredTransactions) {
+      if (!t.isIncome && !t.isTransfer) {
+        addToCurrencyTotals(
+            totals, getTransactionCurrency(t, widget.accounts), t.amount);
+      }
+    }
+    return totals;
   }
 
-  double get _totalTransfer {
-    return _filteredTransactions
-        .where((t) => t.isTransfer)
-        .fold(0, (sum, t) => sum + t.amount);
+  Map<String, double> get _transferTotals {
+    final totals = <String, double>{};
+    for (final t in _filteredTransactions) {
+      if (t.isTransfer) {
+        addToCurrencyTotals(
+            totals, getTransactionCurrency(t, widget.accounts), t.amount);
+      }
+    }
+    return totals;
+  }
+
+  /// Сумма операции с учётом валюты (для перевода — обе валюты).
+  String _formatTransactionAmount(Transaction transaction) {
+    final fromCurrency =
+        getTransactionCurrency(transaction, widget.accounts);
+    if (transaction.isTransfer &&
+        transaction.toAccountId != null &&
+        normalizeCurrency(fromCurrency) !=
+            getAccountCurrency(transaction.toAccountId!, widget.accounts)) {
+      final toCurrency =
+          getAccountCurrency(transaction.toAccountId!, widget.accounts);
+      return '${formatMoney(transaction.amount, fromCurrency)}'
+          ' → ${formatMoney(transaction.effectiveToAmount, toCurrency)}';
+    }
+    return formatMoney(transaction.amount, fromCurrency);
   }
 
   List<Transaction> get _filteredTransactions {
@@ -154,12 +186,15 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                     const Text('Доходы',
                         style: TextStyle(
                             color: Colors.green, fontWeight: FontWeight.bold)),
-                    Text(
-                      '+${_totalIncome.toStringAsFixed(2)} ${widget.currency}',
-                      style: const TextStyle(
-                          color: Colors.green,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '+${formatCurrencyTotals(_incomeTotals, fallbackCurrency: widget.currency)}',
+                        style: const TextStyle(
+                            color: Colors.green,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16),
+                      ),
                     ),
                   ],
                 ),
@@ -176,19 +211,22 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                     const Text('Расходы',
                         style: TextStyle(
                             color: Colors.red, fontWeight: FontWeight.bold)),
-                    Text(
-                      '-${_totalExpense.toStringAsFixed(2)} ${widget.currency}',
-                      style: const TextStyle(
-                          color: Colors.red,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '-${formatCurrencyTotals(_expenseTotals, fallbackCurrency: widget.currency)}',
+                        style: const TextStyle(
+                            color: Colors.red,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16),
+                      ),
                     ),
                   ],
                 ),
               ),
             ),
           ),
-          if (_totalTransfer > 0)
+          if (_transferTotals.values.any((value) => value != 0))
             Expanded(
               child: Card(
                 color: Colors.blue.shade50,
@@ -199,12 +237,16 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                       const Text('Переводы',
                           style: TextStyle(
                               color: Colors.blue, fontWeight: FontWeight.bold)),
-                      Text(
-                        '${_totalTransfer.toStringAsFixed(2)} ${widget.currency}',
-                        style: const TextStyle(
-                            color: Colors.blue,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          formatCurrencyTotals(_transferTotals,
+                              fallbackCurrency: widget.currency),
+                          style: const TextStyle(
+                              color: Colors.blue,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 16),
+                        ),
                       ),
                     ],
                   ),
@@ -522,11 +564,14 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
-              Text(
-                '$sign${transaction.amount.toStringAsFixed(2)} ${widget.currency}',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: color,
+              Flexible(
+                child: Text(
+                  '$sign${_formatTransactionAmount(transaction)}',
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: color,
+                  ),
                 ),
               ),
             ],
@@ -676,6 +721,8 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       date: DateTime.now(),
       accountId: original.accountId,
       toAccountId: original.toAccountId,
+      currency: original.currency,
+      toAmount: original.toAmount,
     );
 
     _showEditDialog(duplicated, isDuplicate: true);
@@ -749,7 +796,8 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                       keyboardType: TextInputType.text,
                       decoration: InputDecoration(
                         labelText: 'Сумма (можно 100+50)',
-                        prefixText: '${widget.currency} ',
+                        prefixText:
+                            '${currencySymbol(getAccountCurrency(selectedAccountId, widget.accounts))} ',
                         border: const OutlineInputBorder(),
                       ),
                     ),
@@ -834,6 +882,12 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                     final amount = _parseAmount(amountController.text);
                     if (amount <= 0 || selectedCategory == null) return;
 
+                    final fromCurrency =
+                        getAccountCurrency(selectedAccountId, widget.accounts);
+                    final toCurrency = toAccountId == null
+                        ? fromCurrency
+                        : getAccountCurrency(toAccountId, widget.accounts);
+
                     final updatedTransaction = transaction.copyWith(
                       amount: amount,
                       category: selectedCategory!,
@@ -842,6 +896,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                       date: selectedDate,
                       accountId: selectedAccountId,
                       toAccountId: toAccountId,
+                      currency: fromCurrency,
+                      clearToAmount: normalizeCurrency(fromCurrency) ==
+                          normalizeCurrency(toCurrency),
                     );
 
                     if (isDuplicate) {
@@ -870,7 +927,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
         return AlertDialog(
           title: const Text('Удалить операцию?'),
           content: Text(
-              '${transaction.category} - ${transaction.amount} ${widget.currency}'),
+              '${transaction.category} - ${formatMoney(transaction.amount, getTransactionCurrency(transaction, widget.accounts))}'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),

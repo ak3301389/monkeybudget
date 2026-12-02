@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
 import '../services/backup_service.dart';
 import '../services/storage_service.dart';
+import '../utils/money.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -117,6 +118,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 subtitle: const Text('Напоминать о платежах'),
                 value: widget.showNotifications,
                 onChanged: widget.onNotificationsChanged,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Column(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.currency_exchange),
+                title: const Text('Валюта по умолчанию'),
+                subtitle: Text(
+                  '${currencyName(widget.currency)} '
+                  '(${currencySymbol(widget.currency)}) — для новых счетов',
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<String>(
+                    segments: supportedCurrencies
+                        .map((code) => ButtonSegment<String>(
+                              value: code,
+                              label: Text(
+                                '${currencyName(code)} ${currencySymbol(code)}',
+                              ),
+                            ))
+                        .toList(),
+                    selected: {normalizeCurrency(widget.currency)},
+                    onSelectionChanged: (value) =>
+                        widget.onCurrencyChanged(value.first),
+                  ),
+                ),
               ),
             ],
           ),

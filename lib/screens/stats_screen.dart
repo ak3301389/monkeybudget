@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models.dart';
+import '../utils/money.dart';
 
 class StatsScreen extends StatefulWidget {
   final List<Transaction> transactions;
@@ -30,39 +31,43 @@ class _StatsScreenState extends State<StatsScreen> {
     final currency = widget.currency;
     final filtered = _getFilteredTransactions();
 
-    double totalIncome = 0;
-    double totalExpense = 0;
+    final incomeTotals = <String, double>{};
+    final expenseTotals = <String, double>{};
 
     for (var t in filtered) {
-      if (!t.isTransfer) {
-        if (t.isIncome) {
-          totalIncome += t.amount;
-        } else {
-          totalExpense += t.amount;
-        }
-      }
+      if (t.isTransfer) continue;
+      final code = getTransactionCurrency(t, widget.accounts,
+          fallback: currency);
+      addToCurrencyTotals(
+          t.isIncome ? incomeTotals : expenseTotals, code, t.amount);
     }
 
-    // Группировка расходов: категория -> подкатегория -> сумма
-    final expenseGroups = <String, Map<String, double>>{};
+    // Группировка расходов: категория -> подкатегория -> суммы по валютам
+    final expenseGroups = <String, Map<String, Map<String, double>>>{};
     for (var t in filtered.where((t) => !t.isIncome && !t.isTransfer)) {
       final cat = t.category;
       final sub = (t.subCategory == null || t.subCategory!.isEmpty)
           ? 'Без подкатегории'
           : t.subCategory!;
+      final code = getTransactionCurrency(t, widget.accounts,
+          fallback: currency);
       expenseGroups.putIfAbsent(cat, () => {});
-      expenseGroups[cat]![sub] = (expenseGroups[cat]![sub] ?? 0) + t.amount;
+      final subTotals = expenseGroups[cat]!.putIfAbsent(sub, () => {});
+      addToCurrencyTotals(subTotals, code, t.amount);
     }
 
     // Группировка доходов
-    final incomeGroups = <String, Map<String, double>>{};
+    final incomeGroups = <String, Map<String, Map<String, double>>>{};
     for (var t in filtered.where((t) => t.isIncome && !t.isTransfer)) {
       final cat = t.category;
       final sub = (t.subCategory == null || t.subCategory!.isEmpty)
           ? 'Без подкатегории'
           : t.subCategory!;
+      final code = getTransactionCurrency(t, widget.accounts,
+          fallback: currency);
       incomeGroups.putIfAbsent(cat, () => {});
-      incomeGroups[cat]![sub] = (incomeGroups[cat]![sub] ?? 0) + t.amount;
+      final subTotals = incomeGroups[cat]!.putIfAbsent(sub, () => {});
+      addToCurrencyTotals(subTotals, code, t.amount);
     }
 
     // Сортируем категории по сумме (убывание)
@@ -98,16 +103,32 @@ class _StatsScreenState extends State<StatsScreen> {
                     children: [
                       const Icon(Icons.arrow_downward, color: Colors.green),
                       const Text('Доходы'),
-                      Text('${totalIncome.toStringAsFixed(2)} $currency',
-                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.green)),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                            formatCurrencyTotals(incomeTotals,
+                                fallbackCurrency: currency),
+                            style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.green)),
+                      ),
                     ],
                   ),
                   Column(
                     children: [
                       const Icon(Icons.arrow_upward, color: Colors.red),
                       const Text('Расходы'),
-                      Text('${totalExpense.toStringAsFixed(2)} $currency',
-                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.red)),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                            formatCurrencyTotals(expenseTotals,
+                                fallbackCurrency: currency),
+                            style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.red)),
+                      ),
                     ],
                   ),
                 ],
@@ -183,7 +204,7 @@ class _StatsScreenState extends State<StatsScreen> {
                         leading: Icon(_getAccountIcon(account.icon)),
                         title: Text(account.name),
                         trailing: Text(
-                          '${account.balance.toStringAsFixed(2)} $currency',
+                          formatMoney(account.balance, account.currency),
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             color: account.balance >= 0 ? Colors.green : Colors.red,
@@ -219,7 +240,7 @@ class _StatsScreenState extends State<StatsScreen> {
                               children: [
                                 Text(account.name,
                                     style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                                Text('${account.balance.toStringAsFixed(2)} $currency',
+                                Text(formatMoney(account.balance, account.currency),
                                     style: TextStyle(
                                         fontWeight: FontWeight.bold,
                                         color: account.balance >= 0 ? Colors.green : Colors.red)),
@@ -231,7 +252,10 @@ class _StatsScreenState extends State<StatsScreen> {
                               children: [
                                 const Text('Долг:',
                                     style: TextStyle(fontSize: 12, color: Colors.grey)),
-                                Text('${(account.creditLimit - account.balance).toStringAsFixed(2)} $currency',
+                                Text(
+                                    formatMoney(
+                                        account.creditLimit - account.balance,
+                                        account.currency),
                                     style: const TextStyle(fontSize: 12, color: Colors.red)),
                               ],
                             ),
@@ -240,7 +264,9 @@ class _StatsScreenState extends State<StatsScreen> {
                               children: [
                                 const Text('Лимит:',
                                     style: TextStyle(fontSize: 12, color: Colors.grey)),
-                                Text('${account.creditLimit.toStringAsFixed(2)} $currency',
+                                Text(
+                                    formatMoney(
+                                        account.creditLimit, account.currency),
                                     style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
                               ],
                             ),
@@ -379,16 +405,29 @@ class _StatsScreenState extends State<StatsScreen> {
   // СОРТИРОВКА КАТЕГОРИЙ
   // ============================================================
 
-  List<MapEntry<String, Map<String, double>>> _sortCategories(
-      Map<String, Map<String, double>> groups) {
+  List<MapEntry<String, Map<String, Map<String, double>>>> _sortCategories(
+      Map<String, Map<String, Map<String, double>>> groups) {
     final list = groups.entries.toList();
     list.sort((a, b) {
-      final sumA = a.value.values.fold<double>(0, (s, v) => s + v);
-      final sumB = b.value.values.fold<double>(0, (s, v) => s + v);
+      final sumA = _sumCurrencies(_mergeSubTotals(a.value));
+      final sumB = _sumCurrencies(_mergeSubTotals(b.value));
       return sumB.compareTo(sumA);
     });
     return list;
   }
+
+  /// Складывает суммы по валютам из всех подкатегорий категории.
+  Map<String, double> _mergeSubTotals(Map<String, Map<String, double>> subTotals) {
+    final merged = <String, double>{};
+    for (final totals in subTotals.values) {
+      mergeCurrencyTotals(merged, totals);
+    }
+    return merged;
+  }
+
+  /// Общая сумма по всем валютам (только для сортировки).
+  double _sumCurrencies(Map<String, double> totals) =>
+      totals.values.fold<double>(0, (sum, value) => sum + value);
 
   // ============================================================
   // КАРТОЧКА КАТЕГОРИИ
@@ -396,19 +435,21 @@ class _StatsScreenState extends State<StatsScreen> {
 
   Widget _buildCategoryTile({
     required String category,
-    required Map<String, double> subcategories,
+    required Map<String, Map<String, double>> subcategories,
     required Color color,
     required String currency,
     required Set<String> expandedSet,
   }) {
-    final total = subcategories.values.fold<double>(0, (s, v) => s + v);
+    final totalByCurrency = _mergeSubTotals(subcategories);
     final isExpanded = expandedSet.contains(category);
 
-    // Сортируем подкатегории по убыванию
+    // Сортируем подкатегории по убыванию (по сумме всех валют)
     final sortedSubs = subcategories.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
+      ..sort((a, b) =>
+          _sumCurrencies(b.value).compareTo(_sumCurrencies(a.value)));
 
-    final maxSub = sortedSubs.isNotEmpty ? sortedSubs.first.value : 1.0;
+    final maxSub =
+        sortedSubs.isNotEmpty ? _sumCurrencies(sortedSubs.first.value) : 1.0;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -440,7 +481,8 @@ class _StatsScreenState extends State<StatsScreen> {
                   ),
                 ),
                 Text(
-                  '${total.toStringAsFixed(2)} $currency',
+                  formatCurrencyTotals(totalByCurrency,
+                      fallbackCurrency: currency),
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: color),
                 ),
               ],
@@ -463,7 +505,8 @@ class _StatsScreenState extends State<StatsScreen> {
                           children: [
                             Text(sub.key, style: const TextStyle(fontSize: 13)),
                             Text(
-                              '${sub.value.toStringAsFixed(2)} $currency',
+                              formatCurrencyTotals(sub.value,
+                                  fallbackCurrency: currency),
                               style: TextStyle(fontSize: 13, color: Colors.grey.shade700),
                             ),
                           ],
@@ -479,7 +522,9 @@ class _StatsScreenState extends State<StatsScreen> {
                               ),
                             ),
                             FractionallySizedBox(
-                              widthFactor: maxSub > 0 ? sub.value / maxSub : 0,
+                              widthFactor: maxSub > 0
+                                  ? _sumCurrencies(sub.value) / maxSub
+                                  : 0,
                               child: Container(
                                 height: 8,
                                 decoration: BoxDecoration(

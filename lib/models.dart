@@ -46,6 +46,10 @@ class Account {
   final String? iconPath;
   final int order;
 
+  /// Код валюты счёта: 'RUB' или 'USD'.
+  /// У старых записей поля нет — подставляется 'RUB'.
+  final String currency;
+
   Account({
     required this.id,
     required this.name,
@@ -58,6 +62,7 @@ class Account {
     this.icon = 'wallet',
     this.iconPath,
     this.order = 0,
+    this.currency = 'RUB',
   });
 
   Account copyWith({
@@ -71,6 +76,7 @@ class Account {
     String? icon,
     String? iconPath,
     int? order,
+    String? currency,
   }) {
     return Account(
       id: id,
@@ -84,6 +90,7 @@ class Account {
       icon: icon ?? this.icon,
       iconPath: iconPath ?? this.iconPath,
       order: order ?? this.order,
+      currency: currency ?? this.currency,
     );
   }
 
@@ -99,6 +106,7 @@ class Account {
         'icon': icon,
         'iconPath': iconPath,
         'order': order,
+        'currency': currency,
       };
 
   factory Account.fromJson(Map<String, dynamic> json) => Account(
@@ -113,6 +121,7 @@ class Account {
         icon: json['icon'] ?? 'wallet',
         iconPath: json['iconPath'],
         order: _asInt(json['order']),
+        currency: json['currency']?.toString() ?? 'RUB',
       );
 }
 
@@ -171,6 +180,13 @@ class Transaction {
   final bool isPlanned;
   final DateTime? plannedDate;
 
+  /// Код валюты операции (валюта счёта списания/зачисления).
+  /// null у старых записей — тогда берётся валюта счёта.
+  final String? currency;
+
+  /// Сумма зачисления при переводе в другую валюту (у счёта-получателя своя валюта).
+  final double? toAmount;
+
   Transaction({
     required this.id,
     required this.amount,
@@ -183,9 +199,14 @@ class Transaction {
     this.toAccountId,
     this.isPlanned = false,
     this.plannedDate,
+    this.currency,
+    this.toAmount,
   });
 
   bool get isTransfer => toAccountId != null;
+
+  /// Сколько реально зачислится на счёт-получатель.
+  double get effectiveToAmount => toAmount ?? amount;
 
   Transaction copyWith({
     double? amount,
@@ -198,6 +219,9 @@ class Transaction {
     String? toAccountId,
     bool? isPlanned,
     DateTime? plannedDate,
+    String? currency,
+    double? toAmount,
+    bool clearToAmount = false,
   }) {
     return Transaction(
       id: id,
@@ -211,6 +235,8 @@ class Transaction {
       toAccountId: toAccountId ?? this.toAccountId,
       isPlanned: isPlanned ?? this.isPlanned,
       plannedDate: plannedDate ?? this.plannedDate,
+      currency: currency ?? this.currency,
+      toAmount: clearToAmount ? null : (toAmount ?? this.toAmount),
     );
   }
 
@@ -226,6 +252,8 @@ class Transaction {
         'toAccountId': toAccountId,
         'isPlanned': isPlanned,
         'plannedDate': plannedDate?.toIso8601String(),
+        'currency': currency,
+        'toAmount': toAmount,
       };
 
   factory Transaction.fromJson(Map<String, dynamic> json) => Transaction(
@@ -244,6 +272,8 @@ class Transaction {
         plannedDate: json['plannedDate'] != null
             ? DateTime.tryParse(json['plannedDate'].toString())
             : null,
+        currency: json['currency']?.toString(),
+        toAmount: json['toAmount'] == null ? null : _asDouble(json['toAmount']),
       );
 }
 
@@ -387,6 +417,12 @@ class Payment {
   final String? iconPath;
   final String? color;
 
+  /// Сумма зачисления при переводе на счёт в другой валюте.
+  final double? toAmount;
+
+  /// id операции, созданной при оплате (чтобы корректно откатывать платёж).
+  final String? transactionId;
+
   Payment({
     required this.id,
     this.seriesId,
@@ -404,7 +440,12 @@ class Payment {
     this.interval = 1,
     this.iconPath,
     this.color,
+    this.toAmount,
+    this.transactionId,
   });
+
+  /// Сколько реально зачислится на счёт-получатель.
+  double get effectiveToAmount => toAmount ?? amount;
 
   Payment copyWith({
     String? id,
@@ -423,6 +464,9 @@ class Payment {
     int? interval,
     String? iconPath,
     String? color,
+    double? toAmount,
+    bool clearToAmount = false,
+    String? transactionId,
   }) {
     return Payment(
       id: id ?? this.id,
@@ -441,6 +485,8 @@ class Payment {
       interval: interval ?? this.interval,
       iconPath: iconPath ?? this.iconPath,
       color: color ?? this.color,
+      toAmount: clearToAmount ? null : (toAmount ?? this.toAmount),
+      transactionId: transactionId ?? this.transactionId,
     );
   }
 
@@ -461,6 +507,8 @@ class Payment {
         'interval': interval,
         'iconPath': iconPath,
         'color': color,
+        'toAmount': toAmount,
+        'transactionId': transactionId,
       };
 
   factory Payment.fromJson(Map<String, dynamic> json) => Payment(
@@ -483,6 +531,8 @@ class Payment {
         interval: _asInt(json['interval'], 1),
         iconPath: json['iconPath'],
         color: json['color'],
+        toAmount: json['toAmount'] == null ? null : _asDouble(json['toAmount']),
+        transactionId: json['transactionId']?.toString(),
       );
 }
 

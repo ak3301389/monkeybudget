@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models.dart';
+import '../utils/money.dart';
 import 'package:flutter/foundation.dart';
 
 class AccountsScreen extends StatefulWidget {
@@ -76,12 +77,20 @@ class _AccountsScreenState extends State<AccountsScreen> {
                           style:
                               TextStyle(color: Colors.white70, fontSize: 12)),
                       const SizedBox(height: 4),
-                      Text(
-                        '${_getDebitTotal().toStringAsFixed(0)} ${widget.currency}',
-                        style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          formatCurrencyTotals(
+                            _getDebitTotals(),
+                            fractionDigits: 0,
+                            fallbackCurrency: widget.currency,
+                          ),
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold),
+                        ),
                       ),
                     ],
                   ),
@@ -120,12 +129,20 @@ class _AccountsScreenState extends State<AccountsScreen> {
                           style:
                               TextStyle(color: Colors.white70, fontSize: 12)),
                       const SizedBox(height: 4),
-                      Text(
-                        '${_getCreditDebt().toStringAsFixed(0)} ${widget.currency}',
-                        style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          formatCurrencyTotals(
+                            _getCreditDebts(),
+                            fractionDigits: 0,
+                            fallbackCurrency: widget.currency,
+                          ),
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold),
+                        ),
                       ),
                     ],
                   ),
@@ -237,7 +254,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
                           style: const TextStyle(color: Colors.white70)),
                     const SizedBox(height: 16),
                     Text(
-                      '${account.balance.toStringAsFixed(2)} ${widget.currency}',
+                      '${account.balance.toStringAsFixed(2)} ${currencySymbol(account.currency)}',
                       style: const TextStyle(
                           color: Colors.white,
                           fontSize: 28,
@@ -245,11 +262,11 @@ class _AccountsScreenState extends State<AccountsScreen> {
                     ),
                     if (account.type == 'credit') ...[
                       Text(
-                        'Лимит: ${account.creditLimit.toStringAsFixed(0)} ${widget.currency}',
+                        'Лимит: ${account.creditLimit.toStringAsFixed(0)} ${currencySymbol(account.currency)}',
                         style: const TextStyle(color: Colors.white70),
                       ),
                       Text(
-                        'Долг: ${(account.creditLimit - account.balance).toStringAsFixed(2)} ${widget.currency}',
+                        'Долг: ${(account.creditLimit - account.balance).toStringAsFixed(2)} ${currencySymbol(account.currency)}',
                         style: const TextStyle(
                             color: Colors.white70, fontWeight: FontWeight.bold),
                       ),
@@ -347,6 +364,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
     String accountType = 'cash';
     String selectedColor = '#4CAF50';
     String selectedIcon = 'wallet';
+    String selectedCurrency = normalizeCurrency(widget.currency);
 
     showDialog(
       context: context,
@@ -381,6 +399,31 @@ class _AccountsScreenState extends State<AccountsScreen> {
                         });
                       },
                     ),
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Валюта счёта: ${currencyName(selectedCurrency)}',
+                        style:
+                            const TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    SegmentedButton<String>(
+                      segments: supportedCurrencies
+                          .map((code) => ButtonSegment<String>(
+                                value: code,
+                                label: Text(
+                                    '${currencySymbol(code)} $code'),
+                              ))
+                          .toList(),
+                      selected: {selectedCurrency},
+                      onSelectionChanged: (value) {
+                        setState(() {
+                          selectedCurrency = value.first;
+                        });
+                      },
+                    ),
                     const SizedBox(height: 16),
                     TextField(
                       controller: nameController,
@@ -401,7 +444,8 @@ class _AccountsScreenState extends State<AccountsScreen> {
                       keyboardType: TextInputType.number,
                       decoration: InputDecoration(
                         labelText: 'Начальный баланс',
-                        prefixText: '${widget.currency} ',
+                        prefixText:
+                            '${currencySymbol(selectedCurrency)} ',
                         border: const OutlineInputBorder(),
                       ),
                     ),
@@ -488,6 +532,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
                       bank: bankController.text.trim(),
                       color: selectedColor,
                       icon: selectedIcon,
+                      currency: selectedCurrency,
                     ));
                     Navigator.pop(context);
                   },
@@ -515,23 +560,24 @@ class _AccountsScreenState extends State<AccountsScreen> {
     return Color(int.parse('FF$hexColor', radix: 16));
   }
 
-  double _getDebitTotal() {
-    double total = 0;
+  Map<String, double> _getDebitTotals() {
+    final totals = <String, double>{};
     for (var account in widget.accounts) {
       if (account.type != 'credit') {
-        total += account.balance;
+        addToCurrencyTotals(totals, account.currency, account.balance);
       }
     }
-    return total;
+    return totals;
   }
 
-  double _getCreditDebt() {
-    double debt = 0;
+  Map<String, double> _getCreditDebts() {
+    final totals = <String, double>{};
     for (var account in widget.accounts) {
       if (account.type == 'credit') {
-        debt += account.creditLimit - account.balance;
+        addToCurrencyTotals(
+            totals, account.currency, account.creditLimit - account.balance);
       }
     }
-    return debt;
+    return totals;
   }
 }

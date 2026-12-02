@@ -1,5 +1,6 @@
 ﻿import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import '../models.dart';
+import '../utils/money.dart';
 
 class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin =
@@ -25,7 +26,11 @@ class NotificationService {
 
   /// Проверяет все платежи и показывает уведомления
   /// для тех, что наступают сегодня или завтра.
-  Future<void> checkPayments(List<Payment> payments) async {
+  /// [accounts] нужны, чтобы подставить символ валюты счёта платежа.
+  Future<void> checkPayments(
+    List<Payment> payments, {
+    List<Account> accounts = const [],
+  }) async {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final tomorrow = today.add(const Duration(days: 1));
@@ -44,7 +49,8 @@ class NotificationService {
           // hashCode может быть отрицательным — приводим к неотрицательному id
           id: payment.id.hashCode & 0x7fffffff,
           title: payment.name,
-          body: '$when $type: ${payment.amount.toStringAsFixed(2)} ₽',
+          body:
+              '$when $type: ${formatMoney(payment.amount, getPaymentCurrency(payment, accounts))}',
         );
       }
     }
