@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -6,6 +8,7 @@ import 'screens/home_screen.dart';
 import 'services/storage_service.dart';
 import 'services/backup_service.dart';
 import 'services/notification_service.dart';
+import 'services/push_listener_service.dart';
 import 'splash_screen.dart';
 
 void main() async {
@@ -26,6 +29,10 @@ void main() async {
   final prefs = await SharedPreferences.getInstance();
   final storageService = StorageService(prefs);
   final backupService = BackupService(storageService);
+
+  // Возобновляем перехват push-уведомлений банков, если он был включён.
+  // Не блокируем старт приложения: слушатель поднимается в фоне.
+  unawaited(PushListenerService.instance.resumeIfEnabled());
 
   runApp(MyApp(
     storageService: storageService,

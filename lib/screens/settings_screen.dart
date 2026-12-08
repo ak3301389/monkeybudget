@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
 import '../services/backup_service.dart';
+import '../services/push_listener_service.dart';
 import '../services/storage_service.dart';
 import '../utils/money.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -33,16 +35,223 @@ class SettingsScreen extends StatefulWidget {
   _SettingsScreenState createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
   bool _isBusy = false;
   String _version = '';
   String? _userEmail;
 
+  /// Перехват push-уведомлений банков.
+  bool _pushEnabled = false;
+  bool _pushPermission = false;
+  bool _pushBusy = false;
+  int _pushCount = 0;
+  Set<String> _enabledBanks = kBankPackages.keys.toSet();
+
+  PushListenerService get _push => PushListenerService.instance;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadVersion();
     _checkAuth();
+    _loadPushState();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Возврат из системных настроек доступа к уведомлениям.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    _refreshPushAfterSettings();
+  }
+
+  /// Обновляет статус доступа и запускает слушатель, если он включён.
+  Future<void> _refreshPushAfterSettings() async {
+    if (!mounted) return;
+    await _loadPushState();
+    if (!_pushEnabled || !_pushPermission) return;
+    await _push.listen();
+  }
+
+  /// Читает состояние перехвата уведомлений из prefs.
+  Future<void> _loadPushState() async {
+    final enabled = await _push.isListeningEnabled();
+    final permission = await _push.hasPermission();
+    final banks = await _push.enabledBanks();
+    final events = await _push.load();
+    if (!mounted) return;
+    setState(() {
+      _pushEnabled = enabled;
+      _pushPermission = permission;
+      _enabledBanks = banks;
+      _pushCount = events.length;
+    });
+  }
+
+  /// Включает/выключает слушатель уведомлений.
+  Future<void> _togglePushListener(bool value) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (kIsWeb || !_push.isSupported) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Перехват уведомлений доступен только на Android'),
+      ));
+      return;
+    }
+    setState(() => _pushBusy = true);
+    if (value) {
+      if (!await _push.hasPermission()) {
+        await _push.ensurePermission();
+        messenger.showSnackBar(const SnackBar(
+          content:
+              Text('Разрешите «Бухгалтерии» доступ к уведомлениям и вернитесь'),
+        ));
+        if (!mounted) return;
+        setState(() => _pushBusy = false);
+        await _loadPushState();
+        return;
+      }
+      await _push.listen();
+    } else {
+      await _push.stop();
+    }
+    if (!mounted) return;
+    setState(() => _pushBusy = false);
+    await _loadPushState();
+  }
+
+  /// Открывает системные настройки доступа к уведомлениям.
+  Future<void> _openNotificationAccess() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final granted = await _push.ensurePermission();
+    if (!granted) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text(
+            'Включите «Бухгалтерия» в списке приложений с доступом к уведомлениям'),
+      ));
+    }
+    if (!mounted) return;
+    await _loadPushState();
+  }
+
+  /// Переключает перехват по конкретному банку.
+  Future<void> _toggleBank(String packageName, bool value) async {
+    await _push.setBankEnabled(packageName, value);
+    if (!mounted) return;
+    setState(() {
+      _enabledBanks = value
+          ? {..._enabledBanks, packageName}
+          : _enabledBanks.where((pkg) => pkg != packageName).toSet();
+    });
+  }
+
+  /// Показывает список перехваченных уведомлений.
+  Future<void> _showPushEvents() async {
+    var events = await _push.load();
+    if (!mounted) return;
+    if (events.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Перехваченных уведомлений пока нет'),
+      ));
+      return;
+    }
+
+    final currency = widget.currency;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(sheetContext).size.height * 0.8,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Накопленные уведомления (${events.length})',
+                          style: const TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () async {
+                          await _push.clear();
+                          if (!sheetContext.mounted) return;
+                          Navigator.pop(sheetContext);
+                          setSheetState(() => events = []);
+                        },
+                        icon: const Icon(Icons.delete_outline, size: 18),
+                        label: const Text('Очистить'),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: events.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final event = events[index];
+                      final color = event.isIncome ? Colors.green : Colors.red;
+                      return ListTile(
+                        leading: _bankIcon(event.iconPath),
+                        title: Text(
+                          '${event.isIncome ? '+' : '-'}'
+                          '${formatMoney(event.amount, currency)}',
+                          style: TextStyle(
+                              color: color, fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          '${event.bankName} · ${event.note}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: Text(
+                          '${event.date.day}.${event.date.month}'
+                          '.${event.date.year}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _loadPushState();
+  }
+
+  /// Иконка банка из assets с запасной иконкой.
+  Widget _bankIcon(String path) {
+    return SizedBox(
+      width: 32,
+      height: 32,
+      child: Image.asset(
+        path,
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) =>
+            const Icon(Icons.account_balance, size: 24),
+      ),
+    );
   }
 
   Future<void> _checkAuth() async {
@@ -153,6 +362,66 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Column(
+            children: [
+              SwitchListTile(
+                secondary: const Icon(Icons.notifications_active),
+                title: const Text('Перехват push'),
+                subtitle: const Text(
+                    'Читать уведомления банков и подставлять операцию'),
+                value: _pushEnabled,
+                onChanged: _pushBusy ? null : _togglePushListener,
+              ),
+              const Divider(),
+              ListTile(
+                leading: Icon(
+                  _pushPermission ? Icons.check_circle : Icons.lock_outline,
+                  color: _pushPermission ? Colors.green : Colors.orange,
+                ),
+                title: const Text('Доступ к уведомлениям'),
+                subtitle: Text(
+                  _pushPermission
+                      ? 'Разрешён'
+                      : 'Не разрешён — нажмите, чтобы открыть настройки',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _openNotificationAccess,
+              ),
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.inbox),
+                title: Text('Накопленные уведомления ($_pushCount)'),
+                subtitle: const Text('Разобранные операции из push'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _showPushEvents,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Column(
+            children: [
+              for (final entry in kBankPackages.entries)
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SwitchListTile(
+                      secondary: _bankIcon(entry.value.icon),
+                      title: Text(entry.value.name),
+                      subtitle: Text(entry.value.defaultAccount),
+                      value: _enabledBanks.contains(entry.key),
+                      onChanged: (value) => _toggleBank(entry.key, value),
+                    ),
+                    if (entry.key != kBankPackages.keys.last)
+                      const Divider(height: 1),
+                  ],
+                ),
             ],
           ),
         ),
@@ -369,7 +638,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(context), child: const Text('Отмена')),
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Отмена')),
             ElevatedButton(
               onPressed: () async {
                 final prefs = await SharedPreferences.getInstance();
@@ -406,7 +676,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(context), child: const Text('Отмена')),
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Отмена')),
             ElevatedButton(
               onPressed: () async {
                 final code = codeController.text.trim().toUpperCase();

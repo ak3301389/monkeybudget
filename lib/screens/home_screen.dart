@@ -4,13 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:io';
+import '../config/feature_flags.dart';
 import '../models.dart';
 import '../utils/money.dart';
+import '../services/bank_account_resolver.dart';
 import '../services/storage_service.dart';
 import '../services/backup_service.dart';
 import '../services/scanner_service.dart';
 import '../services/update_service.dart';
 import '../services/notification_service.dart';
+import '../services/push_listener_service.dart';
+import '../services/sms_parser_service.dart';
 import '../widgets/update_dialog.dart';
 import 'transactions_screen.dart';
 import 'accounts_screen.dart';
@@ -52,6 +56,12 @@ class _HomeScreenState extends State<HomeScreen> {
   bool isDarkMode = false;
   int currentView = 0;
   bool _isPayNowBusy = false;
+
+  /// Стиль кнопок «Из уведомлений» / «Из SMS» в диалоге операции.
+  static final ButtonStyle _pickerButtonStyle = TextButton.styleFrom(
+    padding: const EdgeInsets.symmetric(horizontal: 8),
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  );
 
   final List<Map<String, String>> accountColors = [
     {'name': 'Бирюзовый', 'hex': '#00897B'},
@@ -699,6 +709,10 @@ class _HomeScreenState extends State<HomeScreen> {
     String? selectedSubCategory;
     DateTime selectedDate = DateTime.now();
 
+    // Кандидаты в счета для выбранного банка (чипсы под полем счёта).
+    List<AccountOption> pushCandidates = const [];
+    String? pushPackage;
+
     showDialog(
       context: context,
       builder: (context) {
@@ -725,6 +739,32 @@ class _HomeScreenState extends State<HomeScreen> {
                         });
                       },
                     ),
+                    if (pushCandidates.length > 1)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: pushCandidates
+                              .map(
+                                (option) => ChoiceChip(
+                                  label: Text(option.name),
+                                  selected: selectedAccountId == option.id,
+                                  onSelected: (_) async {
+                                    setState(() {
+                                      selectedAccountId = option.id;
+                                    });
+                                    final pkg = pushPackage;
+                                    if (pkg != null) {
+                                      await BankAccountResolver.instance
+                                          .remember(pkg, option.id);
+                                    }
+                                  },
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ),
                     const SizedBox(height: 12),
                     TextField(
                       controller: amountController,
@@ -746,6 +786,64 @@ class _HomeScreenState extends State<HomeScreen> {
                           icon: const Icon(Icons.calculate),
                           onPressed: () => _showCalculator(amountController),
                         ),
+                      ),
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Wrap(
+                        spacing: 4,
+                        children: [
+                          if (!kIsWeb)
+                            TextButton.icon(
+                              onPressed: () => _pickFromPush(
+                                dialogContext: context,
+                                accountCurrency: getAccountCurrency(
+                                    selectedAccountId, accounts),
+                                onPicked: (picked) {
+                                  setState(() {
+                                    amountController.text =
+                                        _formatAmountForInput(
+                                            picked.event.amount);
+                                    noteController.text = picked.event.note;
+                                    selectedDate = picked.event.date;
+                                    pushCandidates = picked.resolved.candidates;
+                                    pushPackage = picked.event.packageName;
+                                    final resolvedId =
+                                        picked.resolved.accountId;
+                                    if (resolvedId != null &&
+                                        accounts
+                                            .any((a) => a.id == resolvedId)) {
+                                      selectedAccountId = resolvedId;
+                                    }
+                                  });
+                                },
+                              ),
+                              icon: const Icon(Icons.notifications_outlined,
+                                  size: 18),
+                              label: const Text('Из уведомлений'),
+                              style: _pickerButtonStyle,
+                            ),
+                          // SMS-путь скрыт флагом kSmsEnabled, код сохранён.
+                          if (kSmsEnabled && !kIsWeb)
+                            TextButton.icon(
+                              onPressed: () => _pickFromSms(
+                                dialogContext: context,
+                                accountCurrency: getAccountCurrency(
+                                    selectedAccountId, accounts),
+                                onPicked: (parsed) {
+                                  setState(() {
+                                    amountController.text =
+                                        _formatAmountForInput(parsed.amount);
+                                    noteController.text = parsed.note;
+                                    selectedDate = parsed.date;
+                                  });
+                                },
+                              ),
+                              icon: const Icon(Icons.sms_outlined, size: 18),
+                              label: const Text('Из SMS'),
+                              style: _pickerButtonStyle,
+                            ),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -999,8 +1097,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       note: noteController.text.trim(),
                       date: selectedDate,
                       accountId: selectedAccountId,
-                      currency:
-                          getAccountCurrency(selectedAccountId, accounts),
+                      currency: getAccountCurrency(selectedAccountId, accounts),
                     ));
                     widget.storageService.saveLastAccountId(selectedAccountId);
                     widget.storageService.saveLastCategory(selectedCategory!);
@@ -1296,8 +1393,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     if (isCrossCurrency) ...[
                       TextField(
                         controller: toAmountController,
-                        keyboardType:
-                            const TextInputType.numberWithOptions(decimal: true),
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
                         decoration: InputDecoration(
                           labelText:
                               'Сумма зачисления (${currencyName(toCurrency)})',
@@ -1571,7 +1668,6 @@ class _HomeScreenState extends State<HomeScreen> {
                         });
                       },
                     ),
-
                     const SizedBox(height: 16),
                     TextField(
                       controller: nameController,
@@ -1813,7 +1909,6 @@ class _HomeScreenState extends State<HomeScreen> {
                         });
                       },
                     ),
-
                     const SizedBox(height: 16),
                     TextField(
                       controller: nameController,
@@ -2728,6 +2823,92 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Открывает список распознанных SMS и подставляет выбранную операцию.
+  Future<void> _pickFromSms({
+    required BuildContext dialogContext,
+    required String accountCurrency,
+    required ValueChanged<ParsedSms> onPicked,
+  }) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final service = SmsParserService();
+
+    final granted = await service.ensurePermissions();
+    if (!granted) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Нет доступа к SMS — разрешите чтение в настройках'),
+      ));
+      return;
+    }
+
+    final items = await service.query(limit: 50);
+    if (items.isEmpty) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('SMS с суммой операции не найдены'),
+      ));
+      return;
+    }
+    if (!mounted || !dialogContext.mounted) return;
+
+    final picked = await showModalBottomSheet<ParsedSms>(
+      context: dialogContext,
+      isScrollControlled: true,
+      builder: (sheetContext) => _SmsPickerSheet(
+        items: items,
+        currency: accountCurrency,
+      ),
+    );
+    if (picked == null) return;
+    onPicked(picked);
+  }
+
+  /// Открывает список перехваченных push-уведомлений и подставляет операцию.
+  Future<void> _pickFromPush({
+    required BuildContext dialogContext,
+    required String accountCurrency,
+    required ValueChanged<PickedPush> onPicked,
+  }) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final service = PushListenerService.instance;
+
+    if (!service.isSupported) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Перехват уведомлений доступен только на Android'),
+      ));
+      return;
+    }
+
+    final items = await service.load();
+    if (items.isEmpty) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text(
+            'Перехваченных уведомлений нет — включите перехват в Настройках'),
+      ));
+      return;
+    }
+    if (!mounted || !dialogContext.mounted) return;
+
+    final picked = await showModalBottomSheet<PushEvent>(
+      context: dialogContext,
+      isScrollControlled: true,
+      builder: (sheetContext) => _PushPickerSheet(
+        items: items,
+        currency: accountCurrency,
+      ),
+    );
+    if (picked == null) return;
+
+    final resolved =
+        await BankAccountResolver.instance.resolve(picked.packageName);
+    onPicked(PickedPush(event: picked, resolved: resolved));
+  }
+
+  /// Сумма для поля ввода: без лишних нулей (1250 вместо 1250.0).
+  String _formatAmountForInput(double value) {
+    return value == value.roundToDouble()
+        ? value.toInt().toString()
+        : value.toString();
+  }
+
   void _hideKeyboard() {
     SystemChannels.textInput.invokeMethod('TextInput.hide');
   }
@@ -2739,5 +2920,174 @@ class _HomeScreenState extends State<HomeScreen> {
   Color _getColorFromHex(String hexColor) {
     hexColor = hexColor.replaceAll('#', '');
     return Color(int.parse('FF$hexColor', radix: 16));
+  }
+}
+
+/// Выбранная операция из push + подобранный счёт.
+class PickedPush {
+  /// Операция из уведомления.
+  final PushEvent event;
+
+  /// Подобранный счёт и альтернативы.
+  final ResolvedAccount resolved;
+
+  const PickedPush({required this.event, required this.resolved});
+}
+
+/// Список операций, распознанных из push-уведомлений банков.
+class _PushPickerSheet extends StatelessWidget {
+  final List<PushEvent> items;
+  final String currency;
+
+  const _PushPickerSheet({required this.items, required this.currency});
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.75,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Операции из уведомлений',
+                      style:
+                          TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: items.length,
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (context, index) {
+                  final item = items[index];
+                  final color = item.isIncome ? Colors.green : Colors.red;
+                  return ListTile(
+                    leading: SizedBox(
+                      width: 32,
+                      height: 32,
+                      child: Image.asset(
+                        item.iconPath,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, __, ___) =>
+                            const Icon(Icons.account_balance, size: 24),
+                      ),
+                    ),
+                    title: Text(
+                      '${item.isIncome ? '+' : '-'}'
+                      '${formatMoney(item.amount, currency)}',
+                      style:
+                          TextStyle(color: color, fontWeight: FontWeight.bold),
+                    ),
+                    subtitle: Text(
+                      '${item.bankName} · ${item.note}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: Text(
+                      '${item.date.day}.${item.date.month}.${item.date.year}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    onTap: () => Navigator.pop(context, item),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Список SMS, из которых удалось распознать операцию.
+class _SmsPickerSheet extends StatelessWidget {
+  final List<ParsedSms> items;
+  final String currency;
+
+  const _SmsPickerSheet({required this.items, required this.currency});
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.75,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 8, 8),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Операции из SMS',
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: items.length,
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (context, index) {
+                  final item = items[index];
+                  final color = item.isIncome ? Colors.green : Colors.red;
+                  return ListTile(
+                    leading: Icon(
+                      item.isIncome ? Icons.south_west : Icons.north_east,
+                      color: color,
+                    ),
+                    title: Text(
+                      '${item.isIncome ? '+' : '-'}'
+                      '${formatMoney(item.amount, currency)}',
+                      style:
+                          TextStyle(color: color, fontWeight: FontWeight.bold),
+                    ),
+                    subtitle: Text(
+                      item.note,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: Text(
+                      '${item.date.day}.${item.date.month}.${item.date.year}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    onTap: () => Navigator.pop(context, item),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

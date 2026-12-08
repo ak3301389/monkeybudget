@@ -8,7 +8,7 @@ plugins {
 
 android {
     namespace = "com.example.home_budget"
-    compileSdk = 36
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     lint {
@@ -31,16 +31,41 @@ android {
     }
 
     signingConfigs {
+        // key.properties лежит в android/ и в git не хранится.
+        // Если файла нет, в нём не хватает полей или пропал сам keystore —
+        // release подписывается debug-ключом, чтобы сборка не падала.
+        val keystoreProperties = Properties()
+        val keystorePropertiesFile = rootProject.file("key.properties")
+        if (keystorePropertiesFile.exists()) {
+            FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+        }
+        val storeFileValue = keystoreProperties.getProperty("storeFile")
+        val releaseKeystoreFile = if (storeFileValue.isNullOrBlank()) null else file(storeFileValue)
+        val hasReleaseSigning = releaseKeystoreFile != null &&
+            releaseKeystoreFile.exists() &&
+            !keystoreProperties.getProperty("storePassword").isNullOrBlank() &&
+            !keystoreProperties.getProperty("keyAlias").isNullOrBlank() &&
+            !keystoreProperties.getProperty("keyPassword").isNullOrBlank()
+        if (!hasReleaseSigning) {
+            logger.warn(
+                "key.properties/keystore не найдены: release подписывается debug-ключом"
+            )
+        }
+
         create("release") {
-            val keystoreProperties = Properties()
-            val keystorePropertiesFile = rootProject.file("key.properties")
-            if (keystorePropertiesFile.exists()) {
-                keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+            if (hasReleaseSigning) {
+                storeFile = releaseKeystoreFile
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            } else {
+                // Fallback: берём параметры debug-подписи (AGP создаёт её всегда).
+                val debugSigning = signingConfigs.getByName("debug")
+                storeFile = debugSigning.storeFile
+                storePassword = debugSigning.storePassword
+                keyAlias = debugSigning.keyAlias
+                keyPassword = debugSigning.keyPassword
             }
-            storeFile = file(keystoreProperties.getProperty("storeFile"))
-            storePassword = keystoreProperties.getProperty("storePassword")
-            keyAlias = keystoreProperties.getProperty("keyAlias")
-            keyPassword = keystoreProperties.getProperty("keyPassword")
         }
     }
     
