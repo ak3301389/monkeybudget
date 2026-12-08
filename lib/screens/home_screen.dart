@@ -1345,6 +1345,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     DropdownButtonFormField(
+                      key: ValueKey('transfer_from_$fromAccountId'),
                       initialValue: fromAccountId,
                       decoration: const InputDecoration(labelText: 'Со счёта'),
                       items: accounts.map((account) {
@@ -1364,6 +1365,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField(
+                      key: ValueKey('transfer_to_$toAccountId'),
                       initialValue: toAccountId,
                       decoration: const InputDecoration(labelText: 'На счёт'),
                       items: accounts
@@ -1389,6 +1391,43 @@ class _HomeScreenState extends State<HomeScreen> {
                         border: const OutlineInputBorder(),
                       ),
                     ),
+                    if (!kIsWeb)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () => _pickFromPush(
+                            dialogContext: context,
+                            accountCurrency:
+                                getAccountCurrency(fromAccountId, accounts),
+                            isTransfer: true,
+                            onPicked: (picked) {
+                              setState(() {
+                                amountController.text = _formatAmountForInput(
+                                    picked.event.amount);
+                                selectedDate = picked.event.date;
+                                // Отправитель — счёт банка из уведомления,
+                                // получателя выбирает пользователь.
+                                final resolvedId =
+                                    picked.resolved.accountId;
+                                if (resolvedId != null &&
+                                    accounts.any((a) => a.id == resolvedId)) {
+                                  fromAccountId = resolvedId;
+                                  if (toAccountId == fromAccountId) {
+                                    toAccountId = accounts
+                                        .firstWhere((a) => a.id != fromAccountId,
+                                            orElse: () => accounts.first)
+                                        .id;
+                                  }
+                                }
+                              });
+                            },
+                          ),
+                          icon: const Icon(Icons.notifications_outlined,
+                              size: 18),
+                          label: const Text('Из уведомлений'),
+                          style: _pickerButtonStyle,
+                        ),
+                      ),
                     const SizedBox(height: 12),
                     if (isCrossCurrency) ...[
                       TextField(
@@ -2862,10 +2901,15 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   /// Открывает список перехваченных push-уведомлений и подставляет операцию.
+  ///
+  /// [isTransfer] — выбор из push для диалога перевода: направление операции
+  /// (isIncome) не применяется, счёт банка становится отправителем только при
+  /// списании. Счёт-получатель диалог перевода оставляет пользователю.
   Future<void> _pickFromPush({
     required BuildContext dialogContext,
     required String accountCurrency,
     required ValueChanged<PickedPush> onPicked,
+    bool isTransfer = false,
   }) async {
     final messenger = ScaffoldMessenger.of(context);
     final service = PushListenerService.instance;
@@ -2899,7 +2943,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final resolved =
         await BankAccountResolver.instance.resolve(picked.packageName);
-    onPicked(PickedPush(event: picked, resolved: resolved));
+    // Перевод: push о зачислении — счёт банка получатель, а не отправитель,
+    // поэтому отправителя не подставляем (пользователь выберет вручную).
+    final String? accountId =
+        (isTransfer && picked.isIncome) ? null : resolved.accountId;
+    onPicked(PickedPush(
+      event: picked,
+      resolved: ResolvedAccount(
+        accountId: accountId,
+        alternatives: resolved.alternatives,
+        candidates: resolved.candidates,
+      ),
+    ));
   }
 
   /// Сумма для поля ввода: без лишних нулей (1250 вместо 1250.0).
