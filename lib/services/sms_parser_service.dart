@@ -113,6 +113,85 @@ class SmsParserService {
         caseSensitive: false, unicode: true),
   ];
 
+  /// Сумма с валютой, возможно со знаком: «+ 15 ₽», «на 15.00 RUR»,
+  /// «-1 250,00 руб». Группа 1 — знак, группа 2 — число.
+  static final RegExp _pushCurrencyAmount = RegExp(
+    '([+−–-])?\\s*($_numPattern)\\s*(?:₽|руб\\w*|р\\.|rur|rub)',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  /// Сумма из форматов push, где число привязано к операции, а не
+  /// к остатку. Проверяются ДО [_pushCurrencyAmount]: в уведомлениях Альфы
+  /// остаток идёт первым («Снижение с 4 570 ₽»), а сумма операции — позже
+  /// («Перевод на 16.00 RUB»), и первое число с валютой брать нельзя.
+  static final List<RegExp> _pushFormatAmounts = [
+    // Альфа: «Перевод на 16.00 RUB», «Списание со счёта 4*3165 … на 15.00 RUR»,
+    // «Перевод с карты на 100,00 RUR».
+    RegExp(
+      '(?:перевод|перев[её]л|списан\\w*)[^\\d\\-+]{0,40}?\\s+на\\s+($_numPattern)',
+      caseSensitive: false,
+      unicode: true,
+    ),
+    // Сбер: «16 ₽ - Плат. счет •• 6050», «+ 15 ₽ — Плат. счёт».
+    RegExp(
+      '($_numPattern)\\s*(?:₽|руб\\w*|р\\.|rur|rub)\\s*[-−–—]?\\s*'
+      '(?:плат|перевод|зачислен|пополнен|снят)',
+      caseSensitive: false,
+      unicode: true,
+    ),
+    // Озон: «Перевод по СБП 1 500 ₽».
+    RegExp('перевод\\s+по\\s+сбп[^\\d\\-+]{0,25}?($_numPattern)',
+        caseSensitive: false, unicode: true),
+    // Альфа: «Снижение с 4 570 ₽» — суммы операции в тексте нет,
+    // берём единственное число (это остаток).
+    RegExp('снижени\\w*[^\\d\\-+]{0,20}?($_numPattern)',
+        caseSensitive: false, unicode: true),
+  ];
+
+  /// Признаки зачисления в заголовке push: «денежный привет»,
+  /// «Деньги от ИВАНОВ И.».
+  static final RegExp _pushIncomeTitle =
+      RegExp(r'привет|деньги\s+от', caseSensitive: false, unicode: true);
+
+  /// Признаки зачисления в тексте push, которых нет в SMS-шаблонах:
+  /// «Перевод по СБП от …», «Деньги от …».
+  static final RegExp _pushIncomeText = RegExp(
+    r'деньги\s+от|перевод\s+(?:по\s+сбп\s+)?от',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  /// Признаки расхода в тексте push: «Снижение с 4 570 ₽»,
+  /// «Списание со счёта …», «Перевод … Получатель …».
+  static final RegExp _pushExpenseText = RegExp(
+    r'снижени|списан|получател',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  static final RegExp _pushDate =
+      RegExp(r'(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{2,4})(?!\d)');
+
+  /// Время в тексте push: 23:25 или 23:25:12.
+  static final RegExp _pushTime =
+      RegExp(r'(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)');
+
+  /// Признаки «содержательного» текста уведомления (выбор заметки).
+  static final List<RegExp> _contentPatterns = [
+    RegExp(
+      r'перевод|перевел|перевёл|списан|покупк|оплат|зачислен|поступлен|'
+      r'платёж|платеж|сняти|снял',
+      caseSensitive: false,
+      unicode: true,
+    ),
+  ];
+
+  /// Слово «перевод» без указания направления («Перевод с карты на 100 RUR»):
+  /// в push-уведомлениях такие операции почти всегда расходные.
+  static final RegExp _transferPattern =
+      RegExp(r'перевод|перевел|перевёл', caseSensitive: false, unicode: true);
+
   bool get isSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
@@ -234,6 +313,194 @@ class SmsParserService {
     );
   }
 
+  /// Разбор банковского push-уведомления (а не SMS).
+  ///
+  /// Отличия от [parse]:
+  /// * сумма ищется сначала по шаблонам операции («Перевод на 16.00 RUB»,
+  ///   «16 ₽ - Плат. счет», «Перевод по СБП 1 500 ₽»), затем по «на 15.00 RUR»
+  ///   / «+ 15 ₽» (числа из масок карт и счетов вроде «4*3165» и «791*1389»
+  ///   вычищаются заранее, остаток «Снижение с 4 570 ₽» не берётся);
+  /// * направление: знак «+/-» → слова → «Снижение»/«Списание»/«Получатель»
+  ///   → «привет»/«Деньги от»/«Перевод по СБП от» → «Перевод» = расход;
+  /// * дата берётся из текста («08.12.2026 23:25:12»), [receivedAt] —
+  ///   только если даты в тексте нет;
+  /// * заметка — bigText/text до 100 символов, а не заголовок «Уведомление».
+  ///
+  /// null — уведомление не похоже на операцию (или непонятно направление).
+  ParsedSms? parsePush({
+    required String title,
+    String text = '',
+    String bigText = '',
+    String sender = '',
+    DateTime? receivedAt,
+  }) {
+    final cleanTitle = _squeeze(title);
+    final cleanText = _squeeze(text);
+    final cleanBigText = _squeeze(bigText);
+
+    final full = [cleanTitle, cleanBigText, cleanText]
+        .where((part) => part.isNotEmpty)
+        .join(' ')
+        .trim();
+    if (full.isEmpty) return null;
+
+    final lower = full.toLowerCase();
+    if (_junkPatterns.any((re) => re.hasMatch(lower))) return null;
+
+    final cleaned = _clean(full);
+
+    final signed = _pushAmount(cleaned);
+    // Сумма по формату операции («Перевод на 16.00 RUB», «16 ₽ - Плат. счет»)
+    // важнее первого числа с валютой: в push Альфы первым идёт остаток.
+    final amount = _pushFormatAmount(cleaned) ??
+        signed?.value ??
+        _keywordAmount(cleaned) ??
+        _fallbackAmount(cleaned);
+    if (amount == null || amount <= 0 || amount > 100000000) return null;
+
+    final titleLower = cleanTitle.toLowerCase();
+    final incomeIndex = _firstIndex(_incomePatterns, lower);
+    final expenseIndex = _firstIndex(_expensePatterns, lower);
+    final bool isIncome;
+    if (signed?.income != null) {
+      // Явный знак в push («+ 15 ₽» / «-15 ₽») важнее слов.
+      isIncome = signed!.income!;
+    } else if (incomeIndex >= 0 || expenseIndex >= 0) {
+      isIncome =
+          incomeIndex >= 0 && (expenseIndex < 0 || incomeIndex < expenseIndex);
+    } else if (_pushExpenseText.hasMatch(lower)) {
+      // «Снижение с 4 570 ₽», «Списание со счёта 4*3165», «Получатель …».
+      isIncome = false;
+    } else if (_pushIncomeTitle.hasMatch(titleLower) ||
+        _pushIncomeText.hasMatch(lower)) {
+      // «Банк денежный привет от …», «Деньги от …», «Перевод по СБП от …».
+      isIncome = true;
+    } else if (_transferPattern.hasMatch(lower)) {
+      // «Перевод … на 100 RUR» без пояснений — считаем расходом.
+      isIncome = false;
+    } else {
+      return null;
+    }
+
+    return ParsedSms(
+      amount: amount,
+      isIncome: isIncome,
+      note: _pushNote(
+        title: cleanTitle,
+        text: cleanText,
+        bigText: cleanBigText,
+      ),
+      date: _dateFromText(full) ?? receivedAt ?? DateTime.now(),
+      raw: full,
+      sender: sender,
+    );
+  }
+
+  String _squeeze(String value) =>
+      value.replaceAll(RegExp(r'\s+'), ' ').trim();
+
+  /// Сумма с валютой из текста push (со знаком, если он был).
+  _PushAmount? _pushAmount(String text) {
+    for (final match in _pushCurrencyAmount.allMatches(text)) {
+      final value = _parseNumber(match.group(2) ?? '');
+      if (value == null || value <= 0 || value > 100000000) continue;
+      final sign = match.group(1);
+      if (sign == '+') return _PushAmount(value, true);
+      if (sign == '-' || sign == '−' || sign == '–') {
+        return _PushAmount(value, false);
+      }
+      return _PushAmount(value, null);
+    }
+    return null;
+  }
+
+  /// Сумма по «форматным» шаблонам push ([_pushFormatAmounts]).
+  /// null — ни один шаблон не сработал (тогда берётся сумма с валютой).
+  double? _pushFormatAmount(String text) {
+    for (final pattern in _pushFormatAmounts) {
+      final match = pattern.firstMatch(text);
+      if (match == null) continue;
+      final value = _parseNumber(match.group(1) ?? '');
+      if (value != null && value > 0 && value <= 100000000) return value;
+    }
+    return null;
+  }
+
+  /// Сумма по контекстным шаблонам («Списание 1250,00»).
+  double? _keywordAmount(String text) {
+    for (final pattern in _amountPatterns) {
+      final match = pattern.firstMatch(text);
+      if (match == null) continue;
+      final value = _parseNumber(match.group(1) ?? '');
+      if (value != null && value > 0) return value;
+    }
+    return null;
+  }
+
+  /// Заметка: bigText → text → title, приоритет содержимому с
+  /// «Перевод» / «Списание». Обрезается до 100 символов.
+  String _pushNote({
+    required String title,
+    required String text,
+    required String bigText,
+  }) {
+    final candidates = <String>[
+      if (bigText.isNotEmpty) bigText,
+      if (text.isNotEmpty) text,
+      if (title.isNotEmpty) title,
+    ];
+    if (candidates.isEmpty) return '';
+    for (final candidate in candidates) {
+      if (_contentPatterns.any((re) => re.hasMatch(candidate))) {
+        return _truncate(candidate, 100);
+      }
+    }
+    return _truncate(candidates.first, 100);
+  }
+
+  String _truncate(String value, int limit) {
+    final text = value.trim();
+    if (text.length <= limit) return text;
+    return '${text.substring(0, limit - 3).trimRight()}...';
+  }
+
+  /// Дата из текста push. null — даты в тексте нет.
+  DateTime? _dateFromText(String text) {
+    for (final match in _pushDate.allMatches(text)) {
+      final day = int.tryParse(match.group(1) ?? '');
+      final month = int.tryParse(match.group(2) ?? '');
+      var year = int.tryParse(match.group(3) ?? '');
+      if (day == null || month == null || year == null) continue;
+      if (year < 100) year += 2000;
+      if (year < 2000 || year > 2100) continue;
+      if (month < 1 || month > 12 || day < 1 || day > 31) continue;
+
+      var hour = 0;
+      var minute = 0;
+      var second = 0;
+      final rest = text.substring(match.end);
+      final time = _pushTime.firstMatch(rest);
+      if (time != null && time.start <= 4) {
+        final hh = int.tryParse(time.group(1) ?? '');
+        final mm = int.tryParse(time.group(2) ?? '');
+        final ss = int.tryParse(time.group(3) ?? '');
+        if (hh != null && mm != null && hh < 24 && mm < 60) {
+          hour = hh;
+          minute = mm;
+          second = ss != null && ss < 60 ? ss : 0;
+        }
+      }
+
+      final parsed = DateTime(year, month, day, hour, minute, second);
+      // 31.02 и прочие невозможные даты отбрасываем.
+      if (parsed.year != year || parsed.month != month || parsed.day != day) {
+        continue;
+      }
+      return parsed;
+    }
+    return null;
+  }
+
   int _firstIndex(List<RegExp> patterns, String text) {
     var best = -1;
     for (final pattern in patterns) {
@@ -248,6 +515,8 @@ class SmsParserService {
   /// чтобы они не были приняты за сумму.
   String _clean(String text) {
     final result = text
+        // Маски «4*3165», «791*1389», «12 * 3456», «XX 1234».
+        .replaceAll(RegExp(r'\d{1,7}\s*[*•xX]\s*\d{2,7}'), ' ')
         .replaceAll(RegExp(r'[*•xX]{2,}\s*\d{2,4}'), ' ')
         .replaceAll(RegExp(r'\d{4}([ -]?\d{4}){2,3}'), ' ')
         .replaceAll(RegExp(r'\d{7,}'), ' ')
@@ -294,5 +563,16 @@ class SmsParserService {
     if (parts.last.length == 3) return parts.first + parts.last;
     return '${parts.first}.${parts.last}';
   }
+}
+
+/// Сумма из push-уведомления: число и знак операции.
+///
+/// [income]: true — «+», false — «-», null — знака в тексте не было
+/// (направление определяется по словам «списание» / «зачисление»).
+class _PushAmount {
+  final double value;
+  final bool? income;
+
+  const _PushAmount(this.value, this.income);
 }
 

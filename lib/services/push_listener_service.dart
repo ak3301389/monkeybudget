@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:ui' show IsolateNameServer;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_notification_listener/flutter_notification_listener.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -31,6 +32,15 @@ class BankInfo {
   });
 }
 
+/// Ozon Банк: приложение банка выпускалось под двумя packageName,
+/// поэтому в [kBankPackages] на него ссылаются два ключа.
+const BankInfo _ozonBank = BankInfo(
+  name: 'Ozon Банк',
+  accounts: ['Озон К', 'OZON'],
+  defaultAccount: 'Озон К',
+  icon: 'assets/icons/banks/ozon.png',
+);
+
 /// Пакеты банков, уведомления которых разбираем.
 /// Ключ — packageName из Android (evt.packageName).
 const Map<String, BankInfo> kBankPackages = {
@@ -40,12 +50,9 @@ const Map<String, BankInfo> kBankPackages = {
     defaultAccount: 'Альфа',
     icon: 'assets/icons/banks/alfa.png',
   ),
-  'ru.ozon.fintech.app': BankInfo(
-    name: 'Ozon Банк',
-    accounts: ['Озон К', 'OZON'],
-    defaultAccount: 'Озон К',
-    icon: 'assets/icons/banks/ozon.png',
-  ),
+  'ru.ozon.fintech.app': _ozonBank,
+  // Новый packageName того же приложения (приходит в уведомлениях с 2026 г.).
+  'ru.ozon.fintech.finance': _ozonBank,
   'ru.sberbankmobile': BankInfo(
     name: 'Сбербанк',
     accounts: ['Сбер К', 'Сбер'],
@@ -137,6 +144,65 @@ class PushEvent {
       'PushEvent($bankName, $amount, isIncome: $isIncome, $note)';
 }
 
+/// Запись отладочного журнала: ЛЮБОЕ приходящее push, включая отброшенные.
+///
+/// Пишется в prefs до всех фильтров ([PushListenerService.debugKey]),
+/// чтобы было видно, какие packageName реально приходят и почему уведомление
+/// не превратилось в операцию.
+class PushDebugEntry {
+  /// packageName приложения, приславшего уведомление.
+  final String packageName;
+
+  /// Заголовок уведомления.
+  final String title;
+
+  /// Текст уведомления.
+  final String text;
+
+  /// Расширенный текст (bigText), если банк его присылает.
+  final String bigText;
+
+  /// Время уведомления.
+  final DateTime timestamp;
+
+  /// true — уведомление прошло фильтры и разобралось в операцию.
+  final bool passedFilter;
+
+  /// Причина отбрасывания / ошибка разбора. null — ошибок не было.
+  final String? parseError;
+
+  const PushDebugEntry({
+    required this.packageName,
+    required this.title,
+    required this.text,
+    required this.bigText,
+    required this.timestamp,
+    required this.passedFilter,
+    this.parseError,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'packageName': packageName,
+        'title': title,
+        'text': text,
+        'bigText': bigText,
+        'timestamp': timestamp.toIso8601String(),
+        'passedFilter': passedFilter,
+        'parseError': parseError,
+      };
+
+  factory PushDebugEntry.fromMap(Map<String, dynamic> json) => PushDebugEntry(
+        packageName: json['packageName']?.toString() ?? '',
+        title: json['title']?.toString() ?? '',
+        text: json['text']?.toString() ?? '',
+        bigText: json['bigText']?.toString() ?? '',
+        timestamp: DateTime.tryParse(json['timestamp']?.toString() ?? '') ??
+            DateTime.now(),
+        passedFilter: json['passedFilter'] == true,
+        parseError: json['parseError']?.toString(),
+      );
+}
+
 /// Перехват push-уведомлений банков (только Android).
 ///
 /// Слушатель — системный NotificationListenerService плагина
@@ -171,7 +237,39 @@ class PushListenerService {
   /// Срок жизни записи.
   static const Duration ttl = Duration(days: 30);
 
+  /// Ключ prefs с отладочным журналом ВСЕХ входящих push (JSON-массив).
+  static const String debugKey = 'push_debug';
+
+  /// Максимум записей в отладочном журнале.
+  static const int maxDebugEntries = 50;
+
+  /// Срок жизни записи отладочного журнала.
+  static const Duration debugTtl = Duration(days: 1);
+
+  /// Пакеты, уведомления которых заведомо не банковские: VPN-клиент
+  /// (v2raytun), аккумулятор (AccuBattery), системный UI и сам Android.
+  ///
+  /// Отбрасываются в самом начале [_handleEvent] — до чтения bigText, до
+  /// разбора парсером и до записи в [debugKey]: иначе диагностика забивается
+  /// посторонними push и в ней не видно банковских уведомлений.
+  static const Set<String> kIgnoredPackages = {
+    'com.digibites.accubattery',
+    'com.v2raytun.android',
+    'com.android.systemui',
+    'android',
+  };
+
   final SmsParserService _parser = SmsParserService();
+
+  /// Канал управления нативной foreground-службой-«якорем»
+  /// (`PushKeepAliveService` в android/.../PushKeepAliveService.kt).
+  ///
+  /// Сам перехват делает сервис плагина `flutter_notification_listener`, но он
+  /// живёт в фоне, и Android выгружает процесс. «Якорь» держит процесс
+  /// foreground-службой с постоянным уведомлением, поэтому push ловятся и
+  /// когда приложение в фоне или закрыто.
+  static const MethodChannel _keepAliveChannel =
+      MethodChannel('home_budget/push_keepalive');
 
   /// Имя порта, через который фоновый изолят плагина отдаёт события в UI.
   static const String eventsPortName = 'home_budget_push_events';
@@ -235,6 +333,31 @@ class PushListenerService {
     return false;
   }
 
+  // ================= FOREGROUND-«ЯКОРЬ» =================
+
+  /// Запускает нативную foreground-службу, которая держит процесс живым.
+  ///
+  /// Ошибку не пробрасываем: перехват работает и без «якоря» (хуже только то,
+  /// что Android может выгрузить процесс и push перестанут приходить).
+  Future<void> _startKeepAlive() async {
+    if (!isSupported) return;
+    try {
+      await _keepAliveChannel.invokeMethod<bool>('start');
+    } catch (e) {
+      debugPrint('push keep-alive start error: $e');
+    }
+  }
+
+  /// Останавливает нативную foreground-службу и убирает её уведомление.
+  Future<void> _stopKeepAlive() async {
+    if (!isSupported) return;
+    try {
+      await _keepAliveChannel.invokeMethod<bool>('stop');
+    } catch (e) {
+      debugPrint('push keep-alive stop error: $e');
+    }
+  }
+
   // ================= СЛУШАТЕЛЬ =================
 
   /// Включает перехват: подписка на плагин + запуск системного сервиса.
@@ -273,6 +396,10 @@ class PushListenerService {
     } catch (e) {
       debugPrint('push listen error: $e');
     }
+
+    // «Якорь» поднимаем в любом случае: даже если сервис плагина уже запущен,
+    // процесс должен оставаться foreground, иначе Android его выгрузит.
+    await _startKeepAlive();
   }
 
   /// Выключает перехват и останавливает системный сервис.
@@ -286,6 +413,7 @@ class PushListenerService {
     } catch (e) {
       debugPrint('push stop error: $e');
     }
+    await _stopKeepAlive();
   }
 
   /// Включён ли перехват в настройках приложения.
@@ -295,6 +423,9 @@ class PushListenerService {
   }
 
   /// Запускает перехват при старте приложения, если он был включён.
+  ///
+  /// [listen] дополнительно поднимает foreground-«якорь», поэтому после
+  /// перезапуска приложения процесс снова защищён от выгрузки.
   Future<void> resumeIfEnabled() async {
     if (!isSupported) return;
     final prefs = await _prefs;
@@ -338,24 +469,81 @@ class PushListenerService {
 
   // ================= ПРИЁМ УВЕДОМЛЕНИЙ =================
 
-  /// Обработчик события плагина: фильтр по банку, разбор, запись в prefs.
+  /// Обработчик события плагина. Событие приходит из изолята плагина —
+  /// сразу уходим в async, чтобы успеть запросить полный текст уведомления.
   void _onRawEvent(dynamic raw) {
-    if (!_master) return;
     if (raw is! NotificationEvent) return;
+    unawaited(
+      _handleEvent(raw).catchError((Object error) {
+        debugPrint('push handle error: $error');
+      }),
+    );
+  }
 
+  /// Фильтр по банку, разбор, запись в prefs.
+  Future<void> _handleEvent(NotificationEvent raw) async {
     final packageName = raw.packageName ?? '';
+
+    // Мусорные пакеты отбрасываем СРАЗУ: ни парсинга, ни записи в
+    // диагностику. Иначе VPN/аккумулятор/системный UI вытесняют из журнала
+    // реальные банковские уведомления.
+    if (kIgnoredPackages.contains(packageName)) return;
+
+    final title = _asText(raw.title);
+    final text = _asText(raw.text);
+    final date = _eventDate(raw);
+    final bigText = await _bigTextOf(raw);
+
+    // ВАЖНО: диагностика пишется ДО любых фильтров — видно и отброшенные push.
+    void debug({required bool passed, String? error}) {
+      _recordDebug(
+        packageName: packageName,
+        title: title,
+        text: text,
+        bigText: bigText,
+        date: date,
+        passed: passed,
+        error: error,
+      );
+    }
+
+    if (!_master) {
+      debug(passed: false, error: 'перехват выключен (bank_push_enabled=false)');
+      return;
+    }
+
     final bank = kBankPackages[packageName];
-    if (bank == null) return;
+    if (bank == null) {
+      debug(
+        passed: false,
+        error: 'packageName не в kBankPackages — банк неизвестен',
+      );
+      return;
+    }
 
     final enabled = _enabledBanks;
-    if (enabled != null && !enabled.contains(packageName)) return;
+    if (enabled != null && !enabled.contains(packageName)) {
+      debug(passed: false, error: 'банк выключен в настройках (${bank.name})');
+      return;
+    }
 
-    final text = _composeText(raw);
-    if (text.isEmpty) return;
+    ParsedSms? parsed;
+    String? error;
+    try {
+      parsed = _parser.parsePush(
+        title: title,
+        text: text,
+        bigText: bigText,
+        sender: bank.name,
+        receivedAt: date,
+      );
+      if (parsed == null) error = 'парсер не нашёл операцию в тексте';
+    } catch (e) {
+      error = 'исключение парсера: $e';
+      parsed = null;
+    }
 
-    final date = _eventDate(raw);
-    // Переиспользуем регэкспы SMS-парсера: сумма, направление, заметка.
-    final parsed = _parser.parse(text, sender: bank.name, date: date);
+    debug(passed: parsed != null, error: error);
     if (parsed == null) return;
 
     final event = PushEvent(
@@ -374,14 +562,35 @@ class PushListenerService {
     unawaited(_append(event));
   }
 
-  /// Текст уведомления: заголовок + содержимое.
-  String _composeText(NotificationEvent event) {
-    final parts = [event.title, event.text]
-        .whereType<String>()
-        .map((part) => part.trim())
-        .where((part) => part.isNotEmpty);
-    return parts.join(' ').trim();
+  /// Расширенный текст уведомления (bigText).
+  ///
+  /// В плагине 1.4.0 отдельного поля `bigText` нет: полный набор extras отдаёт
+  /// асинхронный `NotificationEvent.getFull()`. Ключи внутри ответа зависят от
+  /// версии плагина, поэтому ищем любой ключ со словом «big» и не падаем,
+  /// если метода нет (тогда парсер возьмёт обычный `text`).
+  Future<String> _bigTextOf(NotificationEvent event) async {
+    try {
+      final full = await event.getFull();
+      if (full is String) return _asText(full);
+      if (full is Map) {
+        var best = '';
+        full.forEach((key, value) {
+          final name = key.toString().toLowerCase();
+          if (!name.contains('big')) return;
+          final candidate = _asText(value?.toString());
+          if (candidate.length > best.length) best = candidate;
+        });
+        return best;
+      }
+    } catch (e) {
+      debugPrint('push getFull error: $e');
+    }
+    return '';
   }
+
+  /// Текст поля уведомления без лишних пробелов.
+  String _asText(String? value) =>
+      value?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
 
   /// Время уведомления: timestamp из Android, иначе время получения.
   DateTime _eventDate(NotificationEvent event) {
@@ -456,6 +665,111 @@ class PushListenerService {
     await prefs.setString(
       pushesKey,
       jsonEncode(trimmed.map((event) => event.toMap()).toList()),
+    );
+  }
+
+  // ================= ДИАГНОСТИКА PUSH =================
+
+  /// Пишет запись в отладочный журнал (не блокирует обработчик события).
+  void _recordDebug({
+    required String packageName,
+    required String title,
+    required String text,
+    required String bigText,
+    required DateTime date,
+    required bool passed,
+    String? error,
+  }) {
+    unawaited(
+      _appendDebug(
+        PushDebugEntry(
+          packageName: packageName,
+          title: title,
+          text: text,
+          bigText: bigText,
+          timestamp: date,
+          passedFilter: passed,
+          parseError: error,
+        ),
+      ),
+    );
+  }
+
+  /// Добавляет запись в отладочный журнал (без дублей, max [maxDebugEntries]).
+  Future<void> _appendDebug(PushDebugEntry entry) async {
+    try {
+      final prefs = await _prefs;
+      final entries = _readDebug(prefs);
+      // Плагин присылает одно уведомление несколько раз (обновления) —
+      // в этом случае обновляем статус уже сохранённой записи.
+      final index = entries.indexWhere((item) =>
+          item.packageName == entry.packageName &&
+          item.title == entry.title &&
+          item.text == entry.text &&
+          item.bigText == entry.bigText &&
+          item.timestamp.difference(entry.timestamp).inMinutes.abs() < 5);
+      if (index >= 0) {
+        entries[index] = entry;
+      } else {
+        entries.insert(0, entry);
+      }
+      await _saveDebug(prefs, entries);
+    } catch (e) {
+      debugPrint('push_debug save error: $e');
+    }
+  }
+
+  /// Отладочный журнал входящих push (свежие сверху).
+  Future<List<PushDebugEntry>> loadDebug() async {
+    final prefs = await _prefs;
+    return _readDebug(prefs);
+  }
+
+  /// Очищает отладочный журнал.
+  Future<void> clearDebug() async {
+    final prefs = await _prefs;
+    await prefs.remove(debugKey);
+  }
+
+  /// Читает журнал, отбрасывая записи старше [debugTtl].
+  List<PushDebugEntry> _readDebug(SharedPreferences prefs) {
+    final raw = prefs.getString(debugKey);
+    if (raw == null || raw.isEmpty) return [];
+    final cutoff = DateTime.now().subtract(debugTtl);
+    final entries = <PushDebugEntry>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return [];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final entry = PushDebugEntry.fromMap(Map<String, dynamic>.from(item));
+        if (entry.timestamp.isBefore(cutoff)) continue;
+        entries.add(entry);
+      }
+    } catch (e) {
+      debugPrint('push_debug decode error: $e');
+      return [];
+    }
+    entries.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    return entries.length > maxDebugEntries
+        ? entries.sublist(0, maxDebugEntries)
+        : entries;
+  }
+
+  /// Сохраняет журнал (с обрезкой до [maxDebugEntries]).
+  Future<void> _saveDebug(
+      SharedPreferences prefs, List<PushDebugEntry> entries) async {
+    final cutoff = DateTime.now().subtract(debugTtl);
+    final fresh = entries
+        .where((entry) => !entry.timestamp.isBefore(cutoff))
+        .toList()
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    final trimmed = fresh.length > maxDebugEntries
+        ? fresh.sublist(0, maxDebugEntries)
+        : fresh;
+    await prefs.setString(
+      debugKey,
+      jsonEncode(trimmed.map((entry) => entry.toMap()).toList()),
     );
   }
 

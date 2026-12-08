@@ -46,6 +46,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _pushPermission = false;
   bool _pushBusy = false;
   int _pushCount = 0;
+  int _debugCount = 0;
   Set<String> _enabledBanks = kBankPackages.keys.toSet();
 
   PushListenerService get _push => PushListenerService.instance;
@@ -86,12 +87,14 @@ class _SettingsScreenState extends State<SettingsScreen>
     final permission = await _push.hasPermission();
     final banks = await _push.enabledBanks();
     final events = await _push.load();
+    final debugEntries = await _push.loadDebug();
     if (!mounted) return;
     setState(() {
       _pushEnabled = enabled;
       _pushPermission = permission;
       _enabledBanks = banks;
       _pushCount = events.length;
+      _debugCount = debugEntries.length;
     });
   }
 
@@ -217,9 +220,11 @@ class _SettingsScreenState extends State<SettingsScreen>
                               color: color, fontWeight: FontWeight.bold),
                         ),
                         subtitle: Text(
-                          '${event.bankName} · ${event.note}',
-                          maxLines: 2,
+                          '${event.bankName} · '
+                          '${event.raw.isNotEmpty ? event.raw : event.note}',
+                          maxLines: 5,
                           overflow: TextOverflow.ellipsis,
+                          softWrap: true,
                         ),
                         trailing: Text(
                           '${event.date.day}.${event.date.month}'
@@ -238,6 +243,174 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
     if (!mounted) return;
     await _loadPushState();
+  }
+
+  /// Показывает отладочный журнал ВСЕХ входящих push (включая отброшенные).
+  Future<void> _showPushDebug() async {
+    var entries = await _push.loadDebug();
+    if (!mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(sheetContext).size.height * 0.85,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Диагностика push (${entries.length})',
+                          style: const TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: entries.isEmpty
+                            ? null
+                            : () async {
+                                await _push.clearDebug();
+                                if (!sheetContext.mounted) return;
+                                setSheetState(() => entries = []);
+                              },
+                        icon: const Icon(Icons.delete_outline, size: 18),
+                        label: const Text('Очистить'),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Ожидаемые пакеты: ${kBankPackages.keys.join(', ')}',
+                        style:
+                            const TextStyle(fontSize: 11, color: Colors.grey),
+                      ),
+                      Text(
+                        'Игнорируются: '
+                        '${PushListenerService.kIgnoredPackages.join(', ')}',
+                        style:
+                            const TextStyle(fontSize: 11, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Flexible(
+                  child: entries.isEmpty
+                      ? const Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Text(
+                            'Записей нет.\nВключите перехват push и дождитесь '
+                            'уведомления от банка.',
+                            textAlign: TextAlign.center,
+                          ),
+                        )
+                      : ListView.separated(
+                          shrinkWrap: true,
+                          itemCount: entries.length,
+                          separatorBuilder: (_, __) =>
+                              const Divider(height: 1),
+                          itemBuilder: (context, index) =>
+                              _debugTile(entries[index]),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _loadPushState();
+  }
+
+  /// Элемент списка диагностики: пакет, поля уведомления, статус разбора.
+  Widget _debugTile(PushDebugEntry entry) {
+    final bank = kBankPackages[entry.packageName];
+    final passed = entry.passedFilter;
+    final error = entry.parseError ?? '';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  bank != null
+                      ? 'Банк: ${bank.name}'
+                      : 'Банк не в kBankPackages',
+                  softWrap: true,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: bank != null ? Colors.green : Colors.orange,
+                  ),
+                ),
+              ),
+              Text(
+                _debugTime(entry.timestamp),
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          _debugField('packageName', entry.packageName),
+          _debugField('title', entry.title),
+          _debugField('text', entry.text),
+          _debugField('bigText', entry.bigText),
+          Text(
+            'passedFilter: ${passed ? 'да' : 'нет'}',
+            maxLines: 5,
+            overflow: TextOverflow.ellipsis,
+            softWrap: true,
+            style: TextStyle(
+              fontSize: 12,
+              color: passed ? Colors.green : Colors.red,
+            ),
+          ),
+          if (error.isNotEmpty)
+            Text(
+              'parseError: $error',
+              maxLines: 5,
+              overflow: TextOverflow.ellipsis,
+              softWrap: true,
+              style: const TextStyle(fontSize: 12, color: Colors.orange),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Поле уведомления в диагностике: полный текст с переносом строк
+  /// (до 5 строк), чтобы было видно, что именно поймано.
+  Widget _debugField(String label, String value) {
+    return Text(
+      '$label: ${value.trim().isEmpty ? '—' : value}',
+      maxLines: 5,
+      overflow: TextOverflow.ellipsis,
+      softWrap: true,
+      style: const TextStyle(fontSize: 12),
+    );
+  }
+
+  /// Время записи диагностики: «08.12 23:25».
+  String _debugTime(DateTime date) {
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(date.day)}.${two(date.month)} '
+        '${two(date.hour)}:${two(date.minute)}';
   }
 
   /// Иконка банка из assets с запасной иконкой.
@@ -399,6 +572,15 @@ class _SettingsScreenState extends State<SettingsScreen>
                 subtitle: const Text('Разобранные операции из push'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: _showPushEvents,
+              ),
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.bug_report),
+                title: Text('Диагностика push ($_debugCount)'),
+                subtitle: const Text(
+                    'Все входящие push: packageName, текст, причина отбрасывания'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _showPushDebug,
               ),
             ],
           ),

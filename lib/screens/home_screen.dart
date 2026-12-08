@@ -804,7 +804,13 @@ class _HomeScreenState extends State<HomeScreen> {
                                     amountController.text =
                                         _formatAmountForInput(
                                             picked.event.amount);
-                                    noteController.text = picked.event.note;
+                                    // В заметку подставляем ПОЛНЫЙ текст
+                                    // уведомления (raw), а не обрезанный
+                                    // парсером note (он режется до 100 симв.).
+                                    noteController.text =
+                                        picked.event.raw.isNotEmpty
+                                            ? picked.event.raw
+                                            : picked.event.note;
                                     selectedDate = picked.event.date;
                                     pushCandidates = picked.resolved.candidates;
                                     pushPackage = picked.event.packageName;
@@ -3051,9 +3057,11 @@ class _PushPickerSheet extends StatelessWidget {
                           TextStyle(color: color, fontWeight: FontWeight.bold),
                     ),
                     subtitle: Text(
-                      '${item.bankName} · ${item.note}',
-                      maxLines: 2,
+                      '${item.bankName} · '
+                      '${item.raw.isNotEmpty ? item.raw : item.note}',
+                      maxLines: 5,
                       overflow: TextOverflow.ellipsis,
+                      softWrap: true,
                     ),
                     trailing: Text(
                       '${item.date.day}.${item.date.month}.${item.date.year}',
