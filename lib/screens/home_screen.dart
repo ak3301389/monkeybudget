@@ -2927,6 +2927,10 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
+    // Забираем буфер, накопленный нативным слушателем: пользователь мог
+    // открыть диалог сразу после прихода уведомления.
+    await service.drainNativeRawPushes();
+
     final items = await service.load();
     if (items.isEmpty) {
       messenger.showSnackBar(const SnackBar(
@@ -3043,12 +3047,15 @@ class _PushPickerSheet extends StatelessWidget {
                     leading: SizedBox(
                       width: 32,
                       height: 32,
-                      child: Image.asset(
-                        item.iconPath,
-                        fit: BoxFit.contain,
-                        errorBuilder: (_, __, ___) =>
-                            const Icon(Icons.account_balance, size: 24),
-                      ),
+                      // У банка, добавленного вручную, иконки может не быть.
+                      child: item.iconPath.isEmpty
+                          ? const Icon(Icons.account_balance, size: 24)
+                          : Image.asset(
+                              item.iconPath,
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, __, ___) =>
+                                  const Icon(Icons.account_balance, size: 24),
+                            ),
                     ),
                     title: Text(
                       '${item.isIncome ? '+' : '-'}'

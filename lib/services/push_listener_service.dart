@@ -1,77 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:isolate';
-import 'dart:ui' show IsolateNameServer;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_notification_listener/flutter_notification_listener.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models.dart';
+import 'bank_registry_service.dart';
 import 'sms_parser_service.dart';
-
-/// Описание банка, чьи push-уведомления умеем перехватывать.
-class BankInfo {
-  /// Отображаемое имя банка.
-  final String name;
-
-  /// Названия счетов приложения, которые могут соответствовать банку.
-  final List<String> accounts;
-
-  /// Счёт по умолчанию (подставляется первым).
-  final String defaultAccount;
-
-  /// Путь к иконке банка в assets.
-  final String icon;
-
-  const BankInfo({
-    required this.name,
-    required this.accounts,
-    required this.defaultAccount,
-    required this.icon,
-  });
-}
-
-/// Ozon Банк: приложение банка выпускалось под двумя packageName,
-/// поэтому в [kBankPackages] на него ссылаются два ключа.
-const BankInfo _ozonBank = BankInfo(
-  name: 'Ozon Банк',
-  accounts: ['Озон К', 'OZON'],
-  defaultAccount: 'Озон К',
-  icon: 'assets/icons/banks/ozon.png',
-);
-
-/// Пакеты банков, уведомления которых разбираем.
-/// Ключ — packageName из Android (evt.packageName).
-const Map<String, BankInfo> kBankPackages = {
-  'ru.alfabank.mobile.android': BankInfo(
-    name: 'Альфа-Банк',
-    accounts: ['Альфа'],
-    defaultAccount: 'Альфа',
-    icon: 'assets/icons/banks/alfa.png',
-  ),
-  'ru.ozon.fintech.app': _ozonBank,
-  // Новый packageName того же приложения (приходит в уведомлениях с 2026 г.).
-  'ru.ozon.fintech.finance': _ozonBank,
-  'ru.sberbankmobile': BankInfo(
-    name: 'Сбербанк',
-    accounts: ['Сбер К', 'Сбер'],
-    defaultAccount: 'Сбер К',
-    icon: 'assets/icons/banks/sber_k.png',
-  ),
-  'ru.sovcombank.halva': BankInfo(
-    name: 'Халва',
-    accounts: ['Халва'],
-    defaultAccount: 'Халва',
-    icon: 'assets/icons/banks/halva.png',
-  ),
-  'com.idamob.tinkoff.android': BankInfo(
-    name: 'Т-Банк',
-    accounts: ['Т-Банк', 'Тинькофф'],
-    defaultAccount: 'Т-Банк',
-    icon: 'assets/icons/banks/tbank.png',
-  ),
-};
 
 /// Операция, распознанная из push-уведомления банка.
 class PushEvent {
@@ -205,17 +141,14 @@ class PushDebugEntry {
 
 /// Перехват push-уведомлений банков (только Android).
 ///
-/// Слушатель — системный NotificationListenerService плагина
-/// `flutter_notification_listener`. Текст уведомления разбирается тем же
-/// парсером, что и SMS ([SmsParserService.parse]), найденные операции
-/// складываются в SharedPreferences ('bank_pushes').
+/// Перехват и фильтрация — в нативном `BankNotificationListenerService`
+/// (android/.../BankNotificationListenerService.kt): он проверяет
+/// `bank_push_enabled` / `enabled_banks` / `bank_registry_packages` и
+/// складывает подходящие уведомления в JSON-буфер `native_raw_pushes`.
 ///
-/// Класс помечен `@pragma('vm:entry-point')`: нативный код плагина через
-/// callback-хендл обращается к `_onBackgroundEvent` внутри этого класса, и в
-/// release-сборке (AOT) без аннотации на классе движок падает с
-/// `Dart Error: ERROR: To access 'PushListenerService' from native code,
-/// it must be annotated`.
-@pragma('vm:entry-point')
+/// Dart-часть только забирает буфер ([drainNativeRawPushes]), разбирает текст
+/// тем же парсером, что и SMS ([SmsParserService.parsePush]) и складывает
+/// операции в SharedPreferences ('bank_pushes').
 class PushListenerService {
   PushListenerService._();
 
@@ -230,6 +163,20 @@ class PushListenerService {
 
   /// Ключ prefs с общим переключателем перехвата.
   static const String masterKey = 'bank_push_enabled';
+
+  /// Ключ prefs с буфером сырых push от нативного слушателя.
+  ///
+  /// Kotlin пишет сюда JSON-массив объектов (packageName/title/text/bigText/
+  /// lines/key/postTime) в файл `FlutterSharedPreferences` с префиксом
+  /// `flutter.`, поэтому в Dart ключ читается без префикса.
+  static const String nativeRawKey = 'native_raw_pushes';
+
+  /// Ключ prefs с JSON-массивом ВСЕХ пакетов реестра банков.
+  ///
+  /// Дубликат [BankRegistryService.nativePackagesKey] для нативного фильтра
+  /// (`flutter.bank_registry_packages`).
+  static const String registryPackagesKey =
+      BankRegistryService.nativePackagesKey;
 
   /// Максимум хранимых уведомлений.
   static const int maxEvents = 100;
@@ -250,9 +197,9 @@ class PushListenerService {
   /// (v2raytun, Hiddify), аккумулятор (AccuBattery), системный UI, сам Android
   /// и само приложение (его служебные уведомления).
   ///
-  /// Отбрасываются в самом начале [_handleEvent] — до чтения bigText, до
-  /// разбора парсером и до записи в [debugKey]: иначе диагностика забивается
-  /// посторонними push и в ней не видно банковских уведомлений.
+  /// Отбрасываются в самом начале [_handleNativePush] — до разбора парсером
+  /// и до записи в [debugKey]: иначе диагностика забивается посторонними push
+  /// и в ней не видно банковских уведомлений.
   static const Set<String> kIgnoredPackages = {
     'com.digibites.accubattery',
     'com.v2raytun.android',
@@ -266,45 +213,29 @@ class PushListenerService {
 
   final SmsParserService _parser = SmsParserService();
 
-  /// Канал управления нативной foreground-службой-«якорем»
-  /// (`PushKeepAliveService` в android/.../PushKeepAliveService.kt).
+  /// Канал к нативному слою перехвата push (MainActivity.kt).
   ///
-  /// Сам перехват делает сервис плагина `flutter_notification_listener`, но он
-  /// живёт в фоне, и Android выгружает процесс. «Якорь» держит процесс
-  /// foreground-службой с постоянным уведомлением, поэтому push ловятся и
-  /// когда приложение в фоне или закрыто.
-  static const MethodChannel _keepAliveChannel =
+  /// Методы: `start` / `stop` — foreground-служба-«якорь»
+  /// (`PushKeepAliveService`), которая держит процесс живым, чтобы системный
+  /// `BankNotificationListenerService` ловил уведомления и когда приложение в
+  /// фоне/закрыто; `hasPermission` / `openSettings` — проверка и выдача доступа
+  /// к уведомлениям (`NotificationManagerCompat.getEnabledListenerPackages`).
+  static const MethodChannel _nativeChannel =
       MethodChannel('home_budget/push_keepalive');
 
-  /// Имя порта, через который фоновый изолят плагина отдаёт события в UI.
-  static const String eventsPortName = 'home_budget_push_events';
-
-  /// Порт приёма событий из фонового изолята (создаётся в [listen]).
-  ReceivePort? _receivePort;
-
-  StreamSubscription<dynamic>? _subscription;
-  bool _initialized = false;
-
-  /// Колбэк, который плагин вызывает из своего фонового изолята.
-  ///
-  /// Должен быть static и помечен `@pragma('vm:entry-point')`: иначе в
-  /// release-сборке (AOT) функция вырезается tree-shaking'ом и движок пишет
-  /// `Dart Error: Class '...' not found in library ''` — события не доходят.
-  @pragma('vm:entry-point')
-  static void _onBackgroundEvent(NotificationEvent event) {
-    final send = IsolateNameServer.lookupPortByName(eventsPortName);
-    if (send == null) {
-      debugPrint('push background: send port "$eventsPortName" not found');
-      return;
-    }
-    send.send(event);
-  }
+  /// true — идёт разбор буфера: повторный вызов [drainNativeRawPushes]
+  /// (например, resume + открытие диалога) не должен разбирать одни и те же
+  /// записи дважды.
+  bool _draining = false;
 
   /// true — перехват включён пользователем.
   bool _master = false;
 
-  /// null — включены все банки из [kBankPackages].
+  /// null — включены все банки из реестра ([BankRegistryService]).
   Set<String>? _enabledBanks;
+
+  /// Кэш реестра банков. null — ещё не читали из prefs.
+  List<BankConfig>? _banks;
 
   /// Android (не web и не настольные платформы).
   bool get isSupported =>
@@ -315,10 +246,14 @@ class PushListenerService {
   // ================= РАЗРЕШЕНИЯ =================
 
   /// Есть ли доступ к уведомлениям (галочка в системных настройках).
+  ///
+  /// Проверка нативная: `NotificationManagerCompat.getEnabledListenerPackages`
+  /// в MainActivity — содержит ли список включённых слушателей наш packageName.
+  /// Плагин `flutter_notification_listener` больше не используется.
   Future<bool> hasPermission() async {
     if (!isSupported) return false;
     try {
-      return await NotificationsListener.hasPermission ?? false;
+      return await _nativeChannel.invokeMethod<bool>('hasPermission') ?? false;
     } catch (e) {
       debugPrint('push permission check error: $e');
       return false;
@@ -331,7 +266,7 @@ class PushListenerService {
     if (!isSupported) return false;
     if (await hasPermission()) return true;
     try {
-      await NotificationsListener.openPermissionSettings();
+      await _nativeChannel.invokeMethod<bool>('openSettings');
     } catch (e) {
       debugPrint('push permission settings error: $e');
     }
@@ -347,7 +282,7 @@ class PushListenerService {
   Future<void> _startKeepAlive() async {
     if (!isSupported) return;
     try {
-      await _keepAliveChannel.invokeMethod<bool>('start');
+      await _nativeChannel.invokeMethod<bool>('start');
     } catch (e) {
       debugPrint('push keep-alive start error: $e');
     }
@@ -357,7 +292,7 @@ class PushListenerService {
   Future<void> _stopKeepAlive() async {
     if (!isSupported) return;
     try {
-      await _keepAliveChannel.invokeMethod<bool>('stop');
+      await _nativeChannel.invokeMethod<bool>('stop');
     } catch (e) {
       debugPrint('push keep-alive stop error: $e');
     }
@@ -365,59 +300,40 @@ class PushListenerService {
 
   // ================= СЛУШАТЕЛЬ =================
 
-  /// Включает перехват: подписка на плагин + запуск системного сервиса.
+  /// Включает перехват: пишет ключи для нативного фильтра, поднимает
+  /// foreground-«якорь» и забирает то, что успело накопиться в буфере.
+  ///
+  /// Сам системный слушатель — `BankNotificationListenerService` в Kotlin.
+  /// Он взводится системой (разрешение выдаётся вручную), поэтому «запускать»
+  /// его из Dart не нужно: достаточно держать процесс живым ([_startKeepAlive])
+  /// и синхронизировать ключи фильтрации.
   Future<void> listen() async {
     if (!isSupported) return;
     final prefs = await _prefs;
     await prefs.setBool(masterKey, true);
     _master = true;
+    // Реестр банков мог измениться в настройках — читаем заново.
+    _banks = null;
     _enabledBanks = _decodeEnabled(prefs.getString(enabledBanksKey));
 
-    try {
-      // Свой порт под события фонового изолята. Регистрируем ДО старта
-      // сервиса, чтобы не потерять первые уведомления.
-      final port = _receivePort ??= ReceivePort();
-      IsolateNameServer.removePortNameMapping(eventsPortName);
-      IsolateNameServer.registerPortWithName(port.sendPort, eventsPortName);
-      _subscription ??= port.listen(_onRawEvent);
-
-      if (!_initialized) {
-        // ВАЖНО: передаём собственный колбэк. Со встроенным по умолчанию
-        // (статический метод NotificationsListener) в release-сборке движок
-        // не находит класс: "Dart Error: Class 'NotificationsListener'
-        // not found in library ''" — и push не перехватывается.
-        await NotificationsListener.initialize(
-          callbackHandle: _onBackgroundEvent,
-        );
-        _initialized = true;
-      }
-      if (await NotificationsListener.isRunning != true) {
-        await NotificationsListener.startService(
-          foreground: false,
-          title: 'Перехват уведомлений',
-          description: 'Бухгалтерия читает уведомления банков',
-        );
-      }
-    } catch (e) {
-      debugPrint('push listen error: $e');
-    }
-
-    // «Якорь» поднимаем в любом случае: даже если сервис плагина уже запущен,
-    // процесс должен оставаться foreground, иначе Android его выгрузит.
+    // Ключи `bank_push_enabled` / `enabled_banks` / `bank_registry_packages`
+    // читает Kotlin: без них нативный фильтр ничего не пропустит.
+    await syncNativeFilter();
     await _startKeepAlive();
+    // Всё, что пришло, пока приложение было закрыто, разбираем сразу.
+    await drainNativeRawPushes();
   }
 
-  /// Выключает перехват и останавливает системный сервис.
+  /// Выключает перехват: снимает общий флаг и останавливает foreground-службу.
+  ///
+  /// Нативный слушатель при `bank_push_enabled=false` игнорирует все
+  /// уведомления, а недообработанный буфер очищается.
   Future<void> stop() async {
     _master = false;
     final prefs = await _prefs;
     await prefs.setBool(masterKey, false);
+    await prefs.remove(nativeRawKey);
     if (!isSupported) return;
-    try {
-      await NotificationsListener.stopService();
-    } catch (e) {
-      debugPrint('push stop error: $e');
-    }
     await _stopKeepAlive();
   }
 
@@ -427,36 +343,44 @@ class PushListenerService {
     return prefs.getBool(masterKey) ?? false;
   }
 
-  /// Запускает перехват при старте приложения, если он был включён.
+  /// Запускает перехват при старте/возобновлении приложения.
   ///
-  /// [listen] дополнительно поднимает foreground-«якорь», поэтому после
-  /// перезапуска приложения процесс снова защищён от выгрузки.
+  /// Дополнительно забирает нативный буфер push: пока приложение было
+  /// закрыто, уведомления копились в Kotlin (`native_raw_pushes`).
   Future<void> resumeIfEnabled() async {
     if (!isSupported) return;
     final prefs = await _prefs;
-    if (prefs.getBool(masterKey) != true) return;
-    if (!await hasPermission()) return;
-    await listen();
-  }
-
-  /// Останавливает подписку (вызывать при выходе из приложения).
-  Future<void> dispose() async {
-    await _subscription?.cancel();
-    _subscription = null;
-    IsolateNameServer.removePortNameMapping(eventsPortName);
-    _receivePort?.close();
-    _receivePort = null;
-    _initialized = false;
+    if (prefs.getBool(masterKey) == true && await hasPermission()) {
+      // listen() сам синхронизирует ключи, поднимет «якорь» и сделает drain.
+      await listen();
+      return;
+    }
+    // Перехват выключен или нет доступа — просто чистим/разбираем остатки.
+    await drainNativeRawPushes();
   }
 
   // ================= БАНКИ =================
 
-  /// Включённые банки (по умолчанию — все из [kBankPackages]).
+  /// Реестр банков (кэш до [invalidateBanks]).
+  Future<List<BankConfig>> _registry() async =>
+      _banks ??= await BankRegistryService.instance.load();
+
+  /// Сбрасывает кэш реестра банков.
+  ///
+  /// Вызывать после добавления/изменения/удаления банка в настройках,
+  /// иначе фильтр продолжит работать по старому списку.
+  void invalidateBanks() {
+    _banks = null;
+  }
+
+  /// Включённые банки (по умолчанию — все банки реестра).
   Future<Set<String>> enabledBanks() async {
     final prefs = await _prefs;
     final decoded = _decodeEnabled(prefs.getString(enabledBanksKey));
     _enabledBanks ??= decoded;
-    return decoded ?? kBankPackages.keys.toSet();
+    if (decoded != null) return decoded;
+    final banks = await _registry();
+    return banks.map((bank) => bank.packageName).toSet();
   }
 
   /// Включает/выключает перехват по конкретному банку.
@@ -474,32 +398,107 @@ class PushListenerService {
 
   // ================= ПРИЁМ УВЕДОМЛЕНИЙ =================
 
-  /// Обработчик события плагина. Событие приходит из изолята плагина —
-  /// сразу уходим в async, чтобы успеть запросить полный текст уведомления.
-  void _onRawEvent(dynamic raw) {
-    if (raw is! NotificationEvent) return;
-    unawaited(
-      _handleEvent(raw).catchError((Object error) {
-        debugPrint('push handle error: $error');
-      }),
-    );
+  /// Пишет ключи фильтрации, которые читает нативный слушатель уведомлений.
+  ///
+  /// Kotlin видит их как `flutter.bank_push_enabled`, `flutter.enabled_banks`,
+  /// `flutter.bank_registry_packages`: без синхронизации нативный фильтр
+  /// отбрасывает всё (реестр пуст).
+  Future<void> syncNativeFilter() async {
+    if (!isSupported) return;
+    try {
+      final prefs = await _prefs;
+      final banks = await _registry();
+      await prefs.setString(
+        registryPackagesKey,
+        jsonEncode(banks.map((bank) => bank.packageName).toList()),
+      );
+      await prefs.setString(
+        enabledBanksKey,
+        jsonEncode((await enabledBanks()).toList()),
+      );
+    } catch (e) {
+      debugPrint('push native sync error: $e');
+    }
   }
 
-  /// Фильтр по банку, разбор, запись в prefs.
-  Future<void> _handleEvent(NotificationEvent raw) async {
-    final packageName = raw.packageName ?? '';
+  /// Забирает буфер сырых push, накопленный нативным слушателем.
+  ///
+  /// Каждая запись проходит реестр банков и [SmsParserService.parsePush],
+  /// найденные операции сохраняются через [_append]. Буфер очищается после
+  /// разбора — повторно те же уведомления не разбираются.
+  ///
+  /// Возвращает число сохранённых операций.
+  Future<int> drainNativeRawPushes() async {
+    if (!isSupported) return 0;
+    // Повторный вызов (resume + открытие диалога) не должен разбирать буфер
+    // параллельно.
+    if (_draining) return 0;
+    _draining = true;
+    try {
+      final prefs = await _prefs;
+      // Обязательно: нативный слушатель пишет буфер напрямую в
+      // SharedPreferences, а Dart-сторона держит свою копию значений в памяти.
+      // Без reload() свежие push из Kotlin не видно.
+      await prefs.reload();
+      final raw = prefs.getString(nativeRawKey);
+      if (raw == null || raw.trim().isEmpty) return 0;
 
-    // Мусорные пакеты отбрасываем СРАЗУ: ни парсинга, ни записи в
-    // диагностику. Иначе VPN/аккумулятор/системный UI вытесняют из журнала
-    // реальные банковские уведомления.
-    if (kIgnoredPackages.contains(packageName)) return;
+      // Настройки могли измениться, пока буфер копился.
+      _master = prefs.getBool(masterKey) ?? false;
+      _enabledBanks = _decodeEnabled(prefs.getString(enabledBanksKey));
+      final banks = await _registry();
+      final enabled = _enabledBanks;
 
-    final title = _asText(raw.title);
-    final text = _asText(raw.text);
-    final date = _eventDate(raw);
-    final bigText = await _bigTextOf(raw);
+      List<dynamic> records;
+      try {
+        final decoded = jsonDecode(raw);
+        records = decoded is List ? decoded : const [];
+      } catch (e) {
+        debugPrint('native_raw_pushes decode error: $e');
+        records = const [];
+      }
 
-    // ВАЖНО: диагностика пишется ДО любых фильтров — видно и отброшенные push.
+      var saved = 0;
+      for (final item in records) {
+        if (item is! Map) continue;
+        final record = Map<String, dynamic>.from(item);
+        if (await _handleNativePush(record, banks, enabled)) saved++;
+      }
+      await prefs.remove(nativeRawKey);
+      return saved;
+    } catch (e) {
+      debugPrint('native_raw_pushes drain error: $e');
+      return 0;
+    } finally {
+      _draining = false;
+    }
+  }
+
+  /// Фильтр по банку, разбор одной записи буфера, запись в prefs.
+  ///
+  /// true — операция сохранена.
+  Future<bool> _handleNativePush(
+    Map<String, dynamic> record,
+    List<BankConfig> banks,
+    Set<String>? enabled,
+  ) async {
+    final packageName = record['packageName']?.toString() ?? '';
+    if (packageName.isEmpty) return false;
+    // Игнорируемые пакеты отсекаем и здесь: в буфере могли остаться записи
+    // от прошлых версий настроек.
+    if (kIgnoredPackages.contains(packageName)) return false;
+
+    final title = _asText(record['title']?.toString());
+    final text = _asText(record['text']?.toString());
+    final lines = _asText(record['lines']?.toString());
+    var bigText = _asText(record['bigText']?.toString());
+    // EXTRA_TEXT_LINES — запасной вариант, если bigText банк не прислал.
+    if (bigText.isEmpty) bigText = lines;
+    final postTime = record['postTime'];
+    final date = _dateOf(postTime);
+    final key = record['key']?.toString() ?? '';
+
+    // Диагностика пишется ДО фильтров — видно и отброшенные push.
     void debug({required bool passed, String? error}) {
       _recordDebug(
         packageName: packageName,
@@ -513,23 +512,30 @@ class PushListenerService {
     }
 
     if (!_master) {
-      debug(passed: false, error: 'перехват выключен (bank_push_enabled=false)');
-      return;
+      debug(
+          passed: false, error: 'перехват выключен (bank_push_enabled=false)');
+      return false;
     }
 
-    final bank = kBankPackages[packageName];
+    final bank = BankRegistryService.findIn(banks, packageName);
     if (bank == null) {
       debug(
         passed: false,
-        error: 'packageName не в kBankPackages — банк неизвестен',
+        error: 'packageName нет в списке банков — добавьте банк '
+            'в Настройках («Банки для перехвата»)',
       );
-      return;
+      return false;
     }
 
-    final enabled = _enabledBanks;
-    if (enabled != null && !enabled.contains(packageName)) {
-      debug(passed: false, error: 'банк выключен в настройках (${bank.name})');
-      return;
+    // Пустой набор = включены все банки (так же решает нативный фильтр:
+    // Kotlin считает пустой `enabled_banks` разрешением для всех).
+    if (enabled != null &&
+        enabled.isNotEmpty &&
+        !enabled.contains(packageName)) {
+      debug(
+          passed: false,
+          error: 'банк выключен в настройках (${bank.bankName})');
+      return false;
     }
 
     ParsedSms? parsed;
@@ -539,7 +545,7 @@ class PushListenerService {
         title: title,
         text: text,
         bigText: bigText,
-        sender: bank.name,
+        sender: bank.bankName,
         receivedAt: date,
       );
       if (parsed == null) error = 'парсер не нашёл операцию в тексте';
@@ -549,61 +555,37 @@ class PushListenerService {
     }
 
     debug(passed: parsed != null, error: error);
-    if (parsed == null) return;
+    if (parsed == null) return false;
 
-    final event = PushEvent(
-      id: raw.uniqueId ??
-          raw.key ??
-          '${date.millisecondsSinceEpoch}_${packageName.hashCode}',
-      bankName: bank.name,
+    // id строится из нативного key+postTime: одно уведомление не задвоится
+    // при повторном появлении в буфере.
+    final id = key.isEmpty
+        ? '${date.millisecondsSinceEpoch}_${packageName.hashCode}'
+        : '${key}_${postTime ?? date.millisecondsSinceEpoch}';
+    await _append(PushEvent(
+      id: id,
+      bankName: bank.bankName,
       packageName: packageName,
       amount: parsed.amount,
       isIncome: parsed.isIncome,
       note: parsed.note,
       date: parsed.date,
       raw: parsed.raw,
-      iconPath: bank.icon,
-    );
-    unawaited(_append(event));
-  }
-
-  /// Расширенный текст уведомления (bigText).
-  ///
-  /// В плагине 1.4.0 отдельного поля `bigText` нет: полный набор extras отдаёт
-  /// асинхронный `NotificationEvent.getFull()`. Ключи внутри ответа зависят от
-  /// версии плагина, поэтому ищем любой ключ со словом «big» и не падаем,
-  /// если метода нет (тогда парсер возьмёт обычный `text`).
-  Future<String> _bigTextOf(NotificationEvent event) async {
-    try {
-      final full = await event.getFull();
-      if (full is String) return _asText(full);
-      if (full is Map) {
-        var best = '';
-        full.forEach((key, value) {
-          final name = key.toString().toLowerCase();
-          if (!name.contains('big')) return;
-          final candidate = _asText(value?.toString());
-          if (candidate.length > best.length) best = candidate;
-        });
-        return best;
-      }
-    } catch (e) {
-      debugPrint('push getFull error: $e');
-    }
-    return '';
+      iconPath: bank.iconPath,
+    ));
+    return true;
   }
 
   /// Текст поля уведомления без лишних пробелов.
   String _asText(String? value) =>
       value?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
 
-  /// Время уведомления: timestamp из Android, иначе время получения.
-  DateTime _eventDate(NotificationEvent event) {
-    final timestamp = event.timestamp;
-    if (timestamp != null && timestamp > 0) {
-      return DateTime.fromMillisecondsSinceEpoch(timestamp);
-    }
-    return event.createAt ?? DateTime.now();
+  /// Время уведомления из `postTime` (миллисекунды Android).
+  DateTime _dateOf(dynamic value) {
+    final millis =
+        value is num ? value.toInt() : int.tryParse(value?.toString() ?? '');
+    if (millis == null || millis <= 0) return DateTime.now();
+    return DateTime.fromMillisecondsSinceEpoch(millis);
   }
 
   // ================= ХРАНИЛИЩЕ =================

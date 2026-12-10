@@ -3,7 +3,7 @@ description: Домашняя бухгалтерия
 
 publish_to: 'none'
 
-version: 4.14.1+181
+version: 4.14.2+182
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -33,7 +33,6 @@ dependencies:
   file_picker: ^10.0.0
   flutter_sms_inbox: ^1.0.5
   permission_handler: ^13.1.1
-  flutter_notification_listener: ^1.4.0
 
 dev_dependencies:
   flutter_test:

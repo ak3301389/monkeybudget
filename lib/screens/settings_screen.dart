@@ -2,7 +2,10 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
+import '../models.dart';
 import '../services/backup_service.dart';
+import '../services/bank_account_resolver.dart';
+import '../services/bank_registry_service.dart';
 import '../services/push_listener_service.dart';
 import '../services/storage_service.dart';
 import '../utils/money.dart';
@@ -47,7 +50,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _pushBusy = false;
   int _pushCount = 0;
   int _debugCount = 0;
-  Set<String> _enabledBanks = kBankPackages.keys.toSet();
+  Set<String> _enabledBanks = {};
+
+  /// Банки для перехвата из реестра (prefs['user_banks']).
+  List<BankConfig> _banks = const [];
 
   PushListenerService get _push => PushListenerService.instance;
 
@@ -86,6 +92,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     final enabled = await _push.isListeningEnabled();
     final permission = await _push.hasPermission();
     final banks = await _push.enabledBanks();
+    final registry = await BankRegistryService.instance.load();
     final events = await _push.load();
     final debugEntries = await _push.loadDebug();
     if (!mounted) return;
@@ -93,6 +100,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       _pushEnabled = enabled;
       _pushPermission = permission;
       _enabledBanks = banks;
+      _banks = registry;
       _pushCount = events.length;
       _debugCount = debugEntries.length;
     });
@@ -152,6 +160,14 @@ class _SettingsScreenState extends State<SettingsScreen>
           ? {..._enabledBanks, packageName}
           : _enabledBanks.where((pkg) => pkg != packageName).toSet();
     });
+  }
+
+  /// Банк из реестра по packageName (null — пакет не настроен).
+  BankConfig? _bankByPackage(String packageName) {
+    for (final bank in _banks) {
+      if (bank.packageName == packageName) return bank;
+    }
+    return null;
   }
 
   /// Показывает список перехваченных уведомлений.
@@ -293,7 +309,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Ожидаемые пакеты: ${kBankPackages.keys.join(', ')}',
+                        'Ожидаемые пакеты: '
+                        '${_banks.isEmpty ? '—' : _banks.map((b) => b.packageName).join(', ')}',
                         style:
                             const TextStyle(fontSize: 11, color: Colors.grey),
                       ),
@@ -322,8 +339,16 @@ class _SettingsScreenState extends State<SettingsScreen>
                           itemCount: entries.length,
                           separatorBuilder: (_, __) =>
                               const Divider(height: 1),
-                          itemBuilder: (context, index) =>
-                              _debugTile(entries[index]),
+                          itemBuilder: (context, index) => _debugTile(
+                            entries[index],
+                            onAddToBanks: () async {
+                              final added = await _showBankDialog(
+                                presetPackage: entries[index].packageName,
+                              );
+                              if (!added || !sheetContext.mounted) return;
+                              setSheetState(() {});
+                            },
+                          ),
                         ),
                 ),
               ],
@@ -337,8 +362,11 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   /// Элемент списка диагностики: пакет, поля уведомления, статус разбора.
-  Widget _debugTile(PushDebugEntry entry) {
-    final bank = kBankPackages[entry.packageName];
+  ///
+  /// [onAddToBanks] — кнопка «В банки» для пакетов, которых нет в реестре:
+  /// открывает диалог добавления банка с подставленным packageName.
+  Widget _debugTile(PushDebugEntry entry, {VoidCallback? onAddToBanks}) {
+    final bank = _bankByPackage(entry.packageName);
     final passed = entry.passedFilter;
     final error = entry.parseError ?? '';
     return Padding(
@@ -351,8 +379,8 @@ class _SettingsScreenState extends State<SettingsScreen>
               Expanded(
                 child: Text(
                   bank != null
-                      ? 'Банк: ${bank.name}'
-                      : 'Банк не в kBankPackages',
+                      ? 'Банк: ${bank.bankName}'
+                      : 'Банк не в списке перехвата',
                   softWrap: true,
                   style: TextStyle(
                     fontSize: 11,
@@ -389,6 +417,15 @@ class _SettingsScreenState extends State<SettingsScreen>
               softWrap: true,
               style: const TextStyle(fontSize: 12, color: Colors.orange),
             ),
+          if (bank == null && onAddToBanks != null)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: onAddToBanks,
+                icon: const Icon(Icons.add_circle_outline, size: 16),
+                label: const Text('В банки'),
+              ),
+            ),
         ],
       ),
     );
@@ -414,7 +451,16 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   /// Иконка банка из assets с запасной иконкой.
+  ///
+  /// Пустой путь (банк добавлен вручную) — стандартная иконка банка.
   Widget _bankIcon(String path) {
+    if (path.trim().isEmpty) {
+      return const SizedBox(
+        width: 32,
+        height: 32,
+        child: Icon(Icons.account_balance, size: 24),
+      );
+    }
     return SizedBox(
       width: 32,
       height: 32,
@@ -425,6 +471,324 @@ class _SettingsScreenState extends State<SettingsScreen>
             const Icon(Icons.account_balance, size: 24),
       ),
     );
+  }
+
+  /// Карточка банка: название, packageName, счета, переключатель и удаление.
+  Widget _bankTile(BankConfig bank) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: _bankIcon(bank.iconPath),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: InkWell(
+              onTap: () => _showBankDialog(initial: bank),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    bank.bankName.isEmpty ? bank.packageName : bank.bankName,
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.bold),
+                  ),
+                  Text(
+                    bank.packageName,
+                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Счета: ${bank.accountNames.isEmpty ? '—' : bank.accountNames.join(', ')}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  Text(
+                    'По умолчанию: ${bank.defaultAccountName}',
+                    style: const TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Switch(
+                value: _enabledBanks.contains(bank.packageName),
+                onChanged: (value) => _toggleBank(bank.packageName, value),
+              ),
+              IconButton(
+                tooltip: 'Удалить банк',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () => _confirmDeleteBank(bank),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Диалог добавления/редактирования банка.
+  ///
+  /// [presetPackage] — packageName из диагностики push (подставляется в поле).
+  /// Возвращает true, если банк сохранён.
+  Future<bool> _showBankDialog({
+    BankConfig? initial,
+    String? presetPackage,
+  }) async {
+    final isEdit = initial != null;
+    final packageController =
+        TextEditingController(text: initial?.packageName ?? presetPackage ?? '');
+    final nameController = TextEditingController(text: initial?.bankName ?? '');
+
+    // Счета: из настроек банка или одна пустая строка для нового банка.
+    final accounts = <TextEditingController>[
+      for (final name
+          in (initial != null && initial.accountNames.isNotEmpty)
+              ? initial.accountNames
+              : const [''])
+        TextEditingController(text: name),
+    ];
+    // Все созданные контроллеры — удалённые строки тоже нужно освобождать.
+    final controllers = <TextEditingController>[...accounts];
+
+    var defaultIndex = initial?.defaultIndex ?? 0;
+    var errorText = '';
+
+    bool? saved;
+    try {
+      saved = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            // Счета с непустым названием — по ним строится выбор по умолчанию.
+            final named = <int>[
+              for (var i = 0; i < accounts.length; i++)
+                if (accounts[i].text.trim().isNotEmpty) i,
+            ];
+            if (named.isNotEmpty && !named.contains(defaultIndex)) {
+              defaultIndex = named.first;
+            }
+
+            Future<void> submit() async {
+              final packageName = packageController.text.trim();
+              final bankName = nameController.text.trim();
+              final names = <String>[
+                for (final controller in accounts)
+                  if (controller.text.trim().isNotEmpty)
+                    controller.text.trim(),
+              ];
+              if (packageName.isEmpty) {
+                setDialogState(
+                    () => errorText = 'Укажите packageName приложения банка');
+                return;
+              }
+              if (names.isEmpty) {
+                setDialogState(() => errorText = 'Добавьте хотя бы один счёт');
+                return;
+              }
+              final selected = named.indexOf(defaultIndex);
+              final config = BankConfig(
+                packageName: packageName,
+                bankName: bankName.isEmpty ? packageName : bankName,
+                accountNames: names,
+                defaultIndex: selected < 0 ? 0 : selected,
+                iconPath: (initial?.iconPath.isNotEmpty ?? false)
+                    ? initial!.iconPath
+                    : BankRegistryService.iconFor(packageName),
+              );
+              await BankRegistryService.instance.add(config);
+              // При смене packageName старую запись убираем вместе с
+              // привязкой «банк → счёт», иначе останется дубль.
+              if (initial != null && initial.packageName != packageName) {
+                await BankRegistryService.instance.remove(initial.packageName);
+                await _push.setBankEnabled(initial.packageName, false);
+                await BankAccountResolver.instance.forget(initial.packageName);
+              }
+              // Банк из UI сразу участвует в перехвате.
+              await _push.setBankEnabled(packageName, true);
+              _push.invalidateBanks();
+              if (!dialogContext.mounted) return;
+              Navigator.pop(dialogContext, true);
+            }
+
+            return AlertDialog(
+              title: Text(isEdit ? 'Изменить банк' : 'Добавить банк'),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.only(
+                      bottom: MediaQuery.of(dialogContext).viewInsets.bottom),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      TextField(
+                        controller: packageController,
+                        onChanged: (_) => setDialogState(() => errorText = ''),
+                        decoration: const InputDecoration(
+                          labelText: 'packageName',
+                          hintText: 'ru.sberbankmobile',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: nameController,
+                        decoration: const InputDecoration(
+                          labelText: 'Название банка',
+                          hintText: 'Сбербанк',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      const Text('Счета',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
+                      for (var i = 0; i < accounts.length; i++)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: accounts[i],
+                                onChanged: (_) =>
+                                    setDialogState(() => errorText = ''),
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  labelText: 'Счёт ${i + 1}',
+                                  hintText: 'Сбер К',
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Удалить счёт',
+                              icon: const Icon(Icons.remove_circle_outline),
+                              onPressed: accounts.length <= 1
+                                  ? null
+                                  : () => setDialogState(() {
+                                        accounts.removeAt(i);
+                                        if (defaultIndex >= accounts.length) {
+                                          defaultIndex = accounts.length - 1;
+                                        }
+                                      }),
+                            ),
+                          ],
+                        ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: () => setDialogState(() {
+                            final controller = TextEditingController();
+                            accounts.add(controller);
+                            controllers.add(controller);
+                          }),
+                          icon: const Icon(Icons.add, size: 18),
+                          label: const Text('Добавить счёт'),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text('Счёт по умолчанию',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
+                      if (named.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 4),
+                          child: Text(
+                            'Введите хотя бы один счёт',
+                            style: TextStyle(fontSize: 12, color: Colors.grey),
+                          ),
+                        )
+                      else
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            for (final index in named)
+                              ChoiceChip(
+                                label: Text(accounts[index].text.trim()),
+                                selected: defaultIndex == index,
+                                onSelected: (_) => setDialogState(
+                                    () => defaultIndex = index),
+                              ),
+                          ],
+                        ),
+                      if (errorText.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(
+                            errorText,
+                            style: const TextStyle(
+                                fontSize: 12, color: Colors.red),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Отмена'),
+                ),
+                ElevatedButton(
+                  onPressed: submit,
+                  child: const Text('Сохранить'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      for (final controller in controllers) {
+        controller.dispose();
+      }
+      packageController.dispose();
+      nameController.dispose();
+    }
+
+    if (saved != true) return false;
+    await _loadPushState();
+    if (!mounted) return true;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(isEdit ? '✅ Банк обновлён' : '✅ Банк добавлен'),
+      ),
+    );
+    return true;
+  }
+
+  /// Удаление банка из реестра с подтверждением.
+  Future<void> _confirmDeleteBank(BankConfig bank) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Удалить банк?'),
+        content: Text(
+          '${bank.bankName.isEmpty ? bank.packageName : bank.bankName} '
+          '(${bank.packageName}) больше не будет перехватываться. '
+          'Уже накопленные уведомления останутся.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Отмена'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Удалить', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await BankRegistryService.instance.remove(bank.packageName);
+    await _push.setBankEnabled(bank.packageName, false);
+    _push.invalidateBanks();
+    if (!mounted) return;
+    await _loadPushState();
   }
 
   Future<void> _checkAuth() async {
@@ -589,21 +953,34 @@ class _SettingsScreenState extends State<SettingsScreen>
         Card(
           child: Column(
             children: [
-              for (final entry in kBankPackages.entries)
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SwitchListTile(
-                      secondary: _bankIcon(entry.value.icon),
-                      title: Text(entry.value.name),
-                      subtitle: Text(entry.value.defaultAccount),
-                      value: _enabledBanks.contains(entry.key),
-                      onChanged: (value) => _toggleBank(entry.key, value),
+              const ListTile(
+                leading: Icon(Icons.account_balance),
+                title: Text('Банки для перехвата'),
+                subtitle: Text(
+                    'Приложения, уведомления которых превращаем в операции'),
+              ),
+              const Divider(height: 1),
+              if (_banks.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Список пуст — добавьте банк',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
                     ),
-                    if (entry.key != kBankPackages.keys.last)
-                      const Divider(height: 1),
-                  ],
+                  ),
                 ),
+              for (final bank in _banks) ...[
+                _bankTile(bank),
+                const Divider(height: 1),
+              ],
+              ListTile(
+                leading: const Icon(Icons.add),
+                title: const Text('Добавить банк'),
+                subtitle: const Text('packageName приложения банка и его счета'),
+                onTap: () => _showBankDialog(),
+              ),
             ],
           ),
         ),

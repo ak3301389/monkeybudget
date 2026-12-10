@@ -182,6 +182,8 @@ class StorageService {
       'recurring_payments':
           loadRecurringPayments().map((p) => p.toJson()).toList(),
       'payments': loadPayments().map((p) => p.toJson()).toList(),
+      // Реестр банков для перехвата push (настройка из UI).
+      'user_banks': _loadUserBanks(),
       'settings': {
         'currency': getCurrency(),
         'showNotifications': getShowNotifications(),
@@ -189,6 +191,18 @@ class StorageService {
       },
     };
     return jsonEncode(data);
+  }
+
+  // Банки для перехвата push: JSON-массив из prefs как есть (для экспорта).
+  List<dynamic> _loadUserBanks() {
+    final raw = prefs.getString('user_banks');
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is List ? decoded : [];
+    } catch (_) {
+      return [];
+    }
   }
 
   // Полный импорт данных.
@@ -313,6 +327,18 @@ class StorageService {
       final payments =
           (data['payments'] as List).map((p) => Payment.fromJson(p)).toList();
       pending.add(() => savePayments(payments));
+    }
+
+    // БАНКИ ДЛЯ ПЕРЕХВАТА PUSH
+    if (data['user_banks'] is List) {
+      final banks = (data['user_banks'] as List)
+          .whereType<Map>()
+          .map((b) => BankConfig.fromJson(Map<String, dynamic>.from(b)))
+          .where((bank) => bank.packageName.isNotEmpty)
+          .toList();
+      const key = 'user_banks';
+      final encoded = jsonEncode(banks.map((b) => b.toJson()).toList());
+      pending.add(() => setString(key, encoded));
     }
 
     // Подкатегории из облака (общий формат)

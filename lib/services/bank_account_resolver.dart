@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models.dart';
-import 'push_listener_service.dart';
+import 'bank_registry_service.dart';
 
 /// Вариант счёта для подстановки: имя + id.
 class AccountOption {
@@ -40,8 +40,9 @@ class ResolvedAccount {
 
 /// Сопоставление packageName банка и счёта приложения.
 ///
-/// Порядок: сохранённый в prefs['bank_push_map'] счёт → defaultAccount
-/// банка из [kBankPackages] → первый существующий счёт из списка банка.
+/// Порядок: сохранённый в prefs['bank_push_map'] счёт → счёт по умолчанию
+/// банка из реестра ([BankRegistryService], defaultIndex) → первый
+/// существующий счёт из списка банка.
 class BankAccountResolver {
   BankAccountResolver._();
 
@@ -58,7 +59,7 @@ class BankAccountResolver {
     String packageName, [
     SharedPreferences? prefs,
   ]) async {
-    final bank = kBankPackages[packageName];
+    final bank = await BankRegistryService.instance.find(packageName);
     if (bank == null) return const ResolvedAccount();
 
     final store = prefs ?? await _prefs;
@@ -66,9 +67,9 @@ class BankAccountResolver {
     final remembered = _loadMap(store)[packageName];
 
     // Кандидаты — счета приложения, названия которых совпадают с именами
-    // счетов банка из kBankPackages (по порядку списка банка).
+    // счетов банка из реестра (по порядку списка банка).
     final candidates = <AccountOption>[];
-    for (final name in bank.accounts) {
+    for (final name in bank.accountNames) {
       for (final account in accounts) {
         if (account.name.trim().toLowerCase() != name.trim().toLowerCase()) {
           continue;
@@ -83,8 +84,8 @@ class BankAccountResolver {
       return _build(remembered, candidates);
     }
 
-    // 2) Счёт по умолчанию для этого банка.
-    final defaultName = bank.defaultAccount.trim().toLowerCase();
+    // 2) Счёт по умолчанию для этого банка (defaultIndex в реестре).
+    final defaultName = bank.defaultAccountName.trim().toLowerCase();
     for (final option in candidates) {
       if (option.name.trim().toLowerCase() == defaultName) {
         return _build(option.id, candidates);

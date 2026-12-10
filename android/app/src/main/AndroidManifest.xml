@@ -37,17 +37,16 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- Служба перехвата уведомлений плагина flutter_notification_listener.
-             Класс объявлен в самом плагине, поэтому имя полное. -->
+        <!-- Автономный перехват push-уведомлений банков.
+             Фильтрация и буферизация целиком в Kotlin (см.
+             BankNotificationListenerService.kt), Dart забирает буфер.
+             exported="false": привязывать службу может только система,
+             доступ к уведомлениям выдаётся вручную в настройках Android. -->
         <service
-            android:name="im.zoe.labs.flutter_notification_listener.NotificationsHandlerService"
-            android:label="Перехват уведомлений"
+            android:name=".BankNotificationListenerService"
+            android:label="Перехват push банков"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
-            android:exported="true"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="notification_listener" />
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>

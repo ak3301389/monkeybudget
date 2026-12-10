@@ -8,6 +8,7 @@ import 'screens/home_screen.dart';
 import 'services/storage_service.dart';
 import 'services/backup_service.dart';
 import 'services/notification_service.dart';
+import 'services/bank_registry_service.dart';
 import 'services/push_listener_service.dart';
 import 'splash_screen.dart';
 
@@ -29,6 +30,10 @@ void main() async {
   final prefs = await SharedPreferences.getInstance();
   final storageService = StorageService(prefs);
   final backupService = BackupService(storageService);
+
+  // Одноразовая миграция старого захардкоженного списка банков
+  // в настраиваемый реестр (prefs['user_banks']).
+  await BankRegistryService.instance.migrateFromOldKBanks();
 
   // Возобновляем перехват push-уведомлений банков, если он был включён.
   // Не блокируем старт приложения: слушатель поднимается в фоне.

@@ -95,6 +95,8 @@ class BackupService {
         'income_subcategories': parsed['income_subcategories'] ?? [],
         'transfer_subcategories': parsed['transfer_subcategories'] ?? [],
         'payments': parsed['payments'] ?? [],
+        // Банки для перехвата push — настройка, переносится в облако.
+        'user_banks': parsed['user_banks'] ?? [],
         'settings': parsed['settings'] ?? {},
         'updatedAt': DateTime.now().toIso8601String(),
       };
@@ -333,6 +335,26 @@ class BackupService {
       }
     } catch (e) {
       debugPrint('Payments error: $e');
+    }
+
+    try {
+      // Банки для перехвата push (список задаётся в настройках).
+      final rawBanks = data['user_banks'];
+      if (rawBanks is List && rawBanks.isNotEmpty) {
+        final list = rawBanks
+            .whereType<Map>()
+            .map((b) => models.BankConfig.fromJson(Map<String, dynamic>.from(b)))
+            .where((bank) => bank.packageName.isNotEmpty)
+            .toList();
+        if (list.isNotEmpty) {
+          storageService.setString(
+            'user_banks',
+            jsonEncode(list.map((bank) => bank.toJson()).toList()),
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('User banks error: $e');
     }
   }
 

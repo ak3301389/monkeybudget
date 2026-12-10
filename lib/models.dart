@@ -552,3 +552,101 @@ final List<Map<String, String>> bankIcons = [
   {'name': 'Озон', 'path': 'assets/icons/banks/ozon.png'},
   {'name': 'WB', 'path': 'assets/icons/banks/wb.png'},
 ];
+
+// ============================================================
+// НАСТРОЙКА БАНКА ДЛЯ ПЕРЕХВАТА PUSH-УВЕДОМЛЕНИЙ
+// ============================================================
+
+/// Банк, уведомления которого перехватываем (настраивается в UI).
+///
+/// Хранится в prefs['user_banks'] как JSON-массив
+/// (см. BankRegistryService). Заменяет старый захардкоженный
+/// список банков: пакет, название, счета и иконка — данные, а не код.
+class BankConfig {
+  /// packageName приложения банка из Android (evt.packageName).
+  final String packageName;
+
+  /// Отображаемое название банка («Сбербанк»).
+  final String bankName;
+
+  /// Названия счетов приложения, которые соответствуют банку
+  /// (["Сбер К", "Сбер"]).
+  final List<String> accountNames;
+
+  /// Индекс счёта по умолчанию в [accountNames].
+  final int defaultIndex;
+
+  /// Путь к иконке банка в assets
+  /// (например, 'assets/icons/banks/alfa.png').
+  /// Пустая строка — стандартная иконка в UI.
+  final String iconPath;
+
+  const BankConfig({
+    required this.packageName,
+    required this.bankName,
+    this.accountNames = const [],
+    this.defaultIndex = 0,
+    this.iconPath = defaultIcon,
+  });
+
+  /// Иконка по умолчанию для банков, добавленных вручную:
+  /// пустая строка — в UI рисуется иконка Icons.account_balance.
+  static const String defaultIcon = '';
+
+  /// Счёт по умолчанию (индекс защищён от выхода за границы списка).
+  String get defaultAccountName {
+    if (accountNames.isEmpty) return bankName;
+    final index = defaultIndex.clamp(0, accountNames.length - 1);
+    return accountNames[index];
+  }
+
+  /// Есть ли счета, между которыми можно выбирать.
+  bool get hasMultipleAccounts => accountNames.length > 1;
+
+  BankConfig copyWith({
+    String? packageName,
+    String? bankName,
+    List<String>? accountNames,
+    int? defaultIndex,
+    String? iconPath,
+  }) {
+    return BankConfig(
+      packageName: packageName ?? this.packageName,
+      bankName: bankName ?? this.bankName,
+      accountNames: accountNames ?? this.accountNames,
+      defaultIndex: defaultIndex ?? this.defaultIndex,
+      iconPath: iconPath ?? this.iconPath,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'packageName': packageName,
+        'bankName': bankName,
+        'accountNames': accountNames,
+        'defaultIndex': defaultIndex,
+        'iconPath': iconPath,
+      };
+
+  factory BankConfig.fromJson(Map<String, dynamic> json) {
+    // accountNames может прийти не списком (битый бэкап) — не падаем.
+    final rawNames = json['accountNames'];
+    final names = <String>[
+      if (rawNames is List)
+        for (final item in rawNames)
+          if (item?.toString().trim().isNotEmpty ?? false)
+            item.toString().trim(),
+    ];
+    return BankConfig(
+      packageName: json['packageName']?.toString().trim() ?? '',
+      bankName: json['bankName']?.toString().trim() ?? '',
+      accountNames: names,
+      defaultIndex: _asInt(json['defaultIndex']),
+      iconPath: json['iconPath']?.toString() ?? defaultIcon,
+    );
+  }
+
+  @override
+  String toString() =>
+      'BankConfig($packageName, $bankName, $accountNames, $defaultIndex)';
+}
+
