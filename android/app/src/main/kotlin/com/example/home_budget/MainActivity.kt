@@ -2,6 +2,8 @@ package com.example.home_budget
 
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -10,6 +12,7 @@ import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import kotlin.system.exitProcess
 
 class MainActivity : FlutterActivity() {
@@ -18,6 +21,12 @@ class MainActivity : FlutterActivity() {
 
         /** Канал запуска/остановки foreground-службы-«якоря» перехвата push. */
         private const val PUSH_KEEPALIVE_CHANNEL = "home_budget/push_keepalive"
+
+        /** Канал загрузки родных иконок приложений банков (PNG 96x96). */
+        private const val APP_ICONS_CHANNEL = "home_budget/app_icons"
+
+        /** Сторона отрисованной иконки приложения, px. */
+        private const val APP_ICON_SIZE = 96
 
         /** Системный список включённых слушателей уведомлений (Settings.Secure). */
         private const val ENABLED_NOTIFICATION_LISTENERS = "enabled_notification_listeners"
@@ -53,6 +62,60 @@ class MainActivity : FlutterActivity() {
                 "openSettings" -> result.success(openNotificationAccessSettings())
                 else -> result.notImplemented()
             }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            APP_ICONS_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAppIcon" -> loadAppIcon(call.argument<String>("packageName"), result)
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    /**
+     * Отдаёт во Flutter родную иконку приложения [packageName] в PNG (96x96).
+     *
+     * Нужна банкам, для которых в assets нет своей картинки: UI подставляет
+     * иконку установленного приложения автоматически. Пакет не найден или
+     * ошибка — `null`, Flutter рисует стандартную иконку банка.
+     */
+    private fun loadAppIcon(packageName: String?, result: MethodChannel.Result) {
+        if (packageName.isNullOrBlank()) {
+            result.success(null)
+            return
+        }
+        // PackageManager + отрисовка Drawable в Bitmap — не мгновенно,
+        // поэтому не блокируем UI-поток: отвечаем из фонового.
+        Thread {
+            val png = renderAppIconPng(packageName)
+            Handler(Looper.getMainLooper()).post { result.success(png) }
+        }.start()
+    }
+
+    /** Drawable приложения -> PNG 96x96 (null, если пакет не найден). */
+    private fun renderAppIconPng(packageName: String): ByteArray? {
+        return try {
+            val drawable = packageManager.getApplicationIcon(packageName)
+            // 96x96 достаточно для иконок 32-40 dp в списках и не тратит
+            // память на полноразмерный Bitmap исходной иконки.
+            val bitmap = Bitmap.createBitmap(
+                APP_ICON_SIZE,
+                APP_ICON_SIZE,
+                Bitmap.Config.ARGB_8888
+            )
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, APP_ICON_SIZE, APP_ICON_SIZE)
+            drawable.draw(canvas)
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            bitmap.recycle()
+            out.toByteArray()
+        } catch (e: Exception) {
+            Log.w(TAG, "can't load icon for $packageName: ${e.message}")
+            null
         }
     }
 

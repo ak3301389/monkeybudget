@@ -15,6 +15,7 @@ import '../services/update_service.dart';
 import '../services/notification_service.dart';
 import '../services/push_listener_service.dart';
 import '../services/sms_parser_service.dart';
+import '../widgets/bank_icon.dart';
 import '../widgets/update_dialog.dart';
 import 'transactions_screen.dart';
 import 'accounts_screen.dart';
@@ -3044,18 +3045,12 @@ class _PushPickerSheet extends StatelessWidget {
                   final item = items[index];
                   final color = item.isIncome ? Colors.green : Colors.red;
                   return ListTile(
-                    leading: SizedBox(
-                      width: 32,
-                      height: 32,
-                      // У банка, добавленного вручную, иконки может не быть.
-                      child: item.iconPath.isEmpty
-                          ? const Icon(Icons.account_balance, size: 24)
-                          : Image.asset(
-                              item.iconPath,
-                              fit: BoxFit.contain,
-                              errorBuilder: (_, __, ___) =>
-                                  const Icon(Icons.account_balance, size: 24),
-                            ),
+                    // У банка, добавленного вручную, локальной иконки может
+                    // не быть — BankIcon подтянет родную иконку приложения
+                    // по packageName (или покажет Icons.account_balance).
+                    leading: BankIcon(
+                      iconPath: item.iconPath,
+                      packageName: item.packageName,
                     ),
                     title: Text(
                       '${item.isIncome ? '+' : '-'}'

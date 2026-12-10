@@ -9,6 +9,7 @@ import '../services/bank_registry_service.dart';
 import '../services/push_listener_service.dart';
 import '../services/storage_service.dart';
 import '../utils/money.dart';
+import '../widgets/bank_icon.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -228,7 +229,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                       final event = events[index];
                       final color = event.isIncome ? Colors.green : Colors.red;
                       return ListTile(
-                        leading: _bankIcon(event.iconPath),
+                        leading: BankIcon(
+                          iconPath: event.iconPath,
+                          packageName: event.packageName,
+                        ),
                         title: Text(
                           '${event.isIncome ? '+' : '-'}'
                           '${formatMoney(event.amount, currency)}',
@@ -450,29 +454,6 @@ class _SettingsScreenState extends State<SettingsScreen>
         '${two(date.hour)}:${two(date.minute)}';
   }
 
-  /// Иконка банка из assets с запасной иконкой.
-  ///
-  /// Пустой путь (банк добавлен вручную) — стандартная иконка банка.
-  Widget _bankIcon(String path) {
-    if (path.trim().isEmpty) {
-      return const SizedBox(
-        width: 32,
-        height: 32,
-        child: Icon(Icons.account_balance, size: 24),
-      );
-    }
-    return SizedBox(
-      width: 32,
-      height: 32,
-      child: Image.asset(
-        path,
-        fit: BoxFit.contain,
-        errorBuilder: (_, __, ___) =>
-            const Icon(Icons.account_balance, size: 24),
-      ),
-    );
-  }
-
   /// Карточка банка: название, packageName, счета, переключатель и удаление.
   Widget _bankTile(BankConfig bank) {
     return Padding(
@@ -482,7 +463,10 @@ class _SettingsScreenState extends State<SettingsScreen>
         children: [
           Padding(
             padding: const EdgeInsets.only(top: 2),
-            child: _bankIcon(bank.iconPath),
+            child: BankIcon(
+              iconPath: bank.iconPath,
+              packageName: bank.packageName,
+            ),
           ),
           const SizedBox(width: 12),
           Expanded(
