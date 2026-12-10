@@ -11,13 +11,15 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import kotlin.system.exitProcess
 
-class MainActivity : FlutterActivity() {
+// FlutterFragmentActivity обязателен для local_auth: плагин биометрии
+// работает через androidx BiometricPrompt, которому нужен FragmentActivity.
+class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val UPDATE_LIFECYCLE_CHANNEL = "app.update/lifecycle"
 

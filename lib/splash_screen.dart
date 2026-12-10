@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:local_auth/local_auth.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -11,6 +13,9 @@ class SplashScreen extends StatefulWidget {
 
 class _SplashScreenState extends State<SplashScreen> {
   String _version = '';
+
+  /// Плагин локальной аутентификации (биометрия / отпечаток).
+  final LocalAuthentication _localAuth = LocalAuthentication();
 
   @override
   void initState() {
@@ -30,14 +35,47 @@ class _SplashScreenState extends State<SplashScreen> {
     await Future.delayed(const Duration(seconds: 2));
 
     final prefs = await SharedPreferences.getInstance();
-    final pin = prefs.getString('pin_code');
+    final pin = prefs.getString('pin_code') ?? '';
+    final biometricEnabled = prefs.getBool('biometric_enabled') ?? false;
 
     if (!mounted) return;
 
-    if (pin == null || pin.isEmpty) {
+    // PIN не задан — защита выключена, сразу в приложение.
+    if (pin.isEmpty) {
       Navigator.pushReplacementNamed(context, '/home');
-    } else {
-      _showPinDialog(pin);
+      return;
+    }
+
+    // Биометрия есть только на мобильных платформах и только если её
+    // включили в настройках (там же сбрасывается при смене PIN).
+    if (!kIsWeb && biometricEnabled) {
+      final authenticated = await _authenticateWithBiometrics();
+      if (!mounted) return;
+      if (authenticated) {
+        Navigator.pushReplacementNamed(context, '/home');
+        return;
+      }
+    }
+
+    // Отказ, отмена или ошибка биометрии — обычный ввод PIN-кода.
+    _showPinDialog(pin);
+  }
+
+  /// Системный запрос отпечатка/лица.
+  ///
+  /// false — отказ, отмена пользователем или любая ошибка плагина
+  /// ([LocalAuthException] и прочее): вызывающий код показывает PIN-диалог.
+  Future<bool> _authenticateWithBiometrics() async {
+    try {
+      return await _localAuth.authenticate(
+        localizedReason: 'Вход в «Домашнюю бухгалтерию»',
+        biometricOnly: true,
+        persistAcrossBackgrounding: true,
+      );
+    } on LocalAuthException {
+      return false;
+    } on Exception {
+      return false;
     }
   }
 

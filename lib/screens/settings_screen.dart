@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:local_auth/local_auth.dart';
 
 class SettingsScreen extends StatefulWidget {
   final StorageService storageService;
@@ -56,6 +57,14 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// Банки для перехвата из реестра (prefs['user_banks']).
   List<BankConfig> _banks = const [];
 
+  /// Защита входа: PIN-код (prefs['pin_code']) и биометрия
+  /// (prefs['biometric_enabled']).
+  bool _pinSet = false;
+  bool _biometricEnabled = false;
+
+  /// Плагин локальной аутентификации (отпечаток/лицо).
+  final LocalAuthentication _localAuth = LocalAuthentication();
+
   PushListenerService get _push => PushListenerService.instance;
 
   @override
@@ -65,6 +74,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _loadVersion();
     _checkAuth();
     _loadPushState();
+    _loadSecurityState();
   }
 
   @override
@@ -887,87 +897,93 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
         const SizedBox(height: 16),
-        Card(
-          child: Column(
-            children: [
-              SwitchListTile(
-                secondary: const Icon(Icons.notifications_active),
-                title: const Text('Перехват push'),
-                subtitle: const Text(
-                    'Читать уведомления банков и подставлять операцию'),
-                value: _pushEnabled,
-                onChanged: _pushBusy ? null : _togglePushListener,
-              ),
-              const Divider(),
-              ListTile(
-                leading: Icon(
-                  _pushPermission ? Icons.check_circle : Icons.lock_outline,
-                  color: _pushPermission ? Colors.green : Colors.orange,
+        // Перехват push-уведомлений работает только на Android, поэтому в Web
+        // мастер-тумблер, разрешение, список уведомлений и диагностику скрываем.
+        if (!kIsWeb) ...[
+          Card(
+            child: Column(
+              children: [
+                SwitchListTile(
+                  secondary: const Icon(Icons.notifications_active),
+                  title: const Text('Перехват push'),
+                  subtitle: const Text(
+                      'Читать уведомления банков и подставлять операцию'),
+                  value: _pushEnabled,
+                  onChanged: _pushBusy ? null : _togglePushListener,
                 ),
-                title: const Text('Доступ к уведомлениям'),
-                subtitle: Text(
-                  _pushPermission
-                      ? 'Разрешён'
-                      : 'Не разрешён — нажмите, чтобы открыть настройки',
+                const Divider(),
+                ListTile(
+                  leading: Icon(
+                    _pushPermission ? Icons.check_circle : Icons.lock_outline,
+                    color: _pushPermission ? Colors.green : Colors.orange,
+                  ),
+                  title: const Text('Доступ к уведомлениям'),
+                  subtitle: Text(
+                    _pushPermission
+                        ? 'Разрешён'
+                        : 'Не разрешён — нажмите, чтобы открыть настройки',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _openNotificationAccess,
                 ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _openNotificationAccess,
-              ),
-              const Divider(),
-              ListTile(
-                leading: const Icon(Icons.inbox),
-                title: Text('Накопленные уведомления ($_pushCount)'),
-                subtitle: const Text('Разобранные операции из push'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _showPushEvents,
-              ),
-              const Divider(),
-              ListTile(
-                leading: const Icon(Icons.bug_report),
-                title: Text('Диагностика push ($_debugCount)'),
-                subtitle: const Text(
-                    'Все входящие push: packageName, текст, причина отбрасывания'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _showPushDebug,
-              ),
-            ],
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.inbox),
+                  title: Text('Накопленные уведомления ($_pushCount)'),
+                  subtitle: const Text('Разобранные операции из push'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _showPushEvents,
+                ),
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.bug_report),
+                  title: Text('Диагностика push ($_debugCount)'),
+                  subtitle: const Text(
+                      'Все входящие push: packageName, текст, причина отбрасывания'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _showPushDebug,
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 16),
-        Card(
-          child: Column(
-            children: [
-              const ListTile(
-                leading: Icon(Icons.account_balance),
-                title: Text('Банки для перехвата'),
-                subtitle: Text(
-                    'Приложения, уведомления которых превращаем в операции'),
-              ),
-              const Divider(height: 1),
-              if (_banks.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(16, 12, 16, 12),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'Список пуст — добавьте банк',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
+          const SizedBox(height: 16),
+          // Банки для перехвата также относятся к push — только Android.
+          Card(
+            child: Column(
+              children: [
+                const ListTile(
+                  leading: Icon(Icons.account_balance),
+                  title: Text('Банки для перехвата'),
+                  subtitle: Text(
+                      'Приложения, уведомления которых превращаем в операции'),
+                ),
+                const Divider(height: 1),
+                if (_banks.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Список пуст — добавьте банк',
+                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
                     ),
                   ),
+                for (final bank in _banks) ...[
+                  _bankTile(bank),
+                  const Divider(height: 1),
+                ],
+                ListTile(
+                  leading: const Icon(Icons.add),
+                  title: const Text('Добавить банк'),
+                  subtitle:
+                      const Text('packageName приложения банка и его счета'),
+                  onTap: () => _showBankDialog(),
                 ),
-              for (final bank in _banks) ...[
-                _bankTile(bank),
-                const Divider(height: 1),
               ],
-              ListTile(
-                leading: const Icon(Icons.add),
-                title: const Text('Добавить банк'),
-                subtitle: const Text('packageName приложения банка и его счета'),
-                onTap: () => _showBankDialog(),
-              ),
-            ],
+            ),
           ),
-        ),
+        ],
         const SizedBox(height: 16),
         Card(
           child: Column(
@@ -996,9 +1012,31 @@ class _SettingsScreenState extends State<SettingsScreen>
               ListTile(
                 leading: const Icon(Icons.pin),
                 title: const Text('PIN-код'),
-                subtitle: const Text('Защита входа'),
+                subtitle: Text(_pinSet
+                    ? 'Задан — запрашивается при запуске'
+                    : 'Защита входа'),
+                trailing: _pinSet
+                    ? IconButton(
+                        icon: const Icon(Icons.delete_outline,
+                            color: Colors.red),
+                        tooltip: 'Удалить PIN-код',
+                        onPressed: _confirmRemovePin,
+                      )
+                    : null,
                 onTap: _setPin,
               ),
+              // Биометрия — только на мобильных платформах и только
+              // при заданном PIN (он остаётся резервным входом).
+              if (!kIsWeb && _pinSet) ...[
+                const Divider(),
+                SwitchListTile(
+                  secondary: const Icon(Icons.fingerprint),
+                  title: const Text('Вход по биометрии'),
+                  subtitle: const Text('Отпечаток или лицо вместо PIN-кода'),
+                  value: _biometricEnabled,
+                  onChanged: _toggleBiometric,
+                ),
+              ],
             ],
           ),
         ),
@@ -1165,10 +1203,103 @@ class _SettingsScreenState extends State<SettingsScreen>
     setState(() => _isBusy = false);
   }
 
-  void _setPin() {
-    final pinController = TextEditingController();
+  /// Читает PIN-код и флаг биометрии из prefs.
+  Future<void> _loadSecurityState() async {
+    final prefs = await SharedPreferences.getInstance();
+    final pin = prefs.getString('pin_code') ?? '';
+    final biometric = prefs.getBool('biometric_enabled') ?? false;
+    if (!mounted) return;
+    setState(() {
+      _pinSet = pin.isNotEmpty;
+      // Без PIN биометрия бессмысленна: PIN — резервный способ входа.
+      _biometricEnabled = pin.isNotEmpty && biometric;
+    });
+  }
 
-    showDialog(
+  /// Включает/выключает вход по биометрии.
+  ///
+  /// Включение требует успешного тестового подтверждения, иначе флаг
+  /// сохранился бы и на устройстве без настроенного отпечатка вход с заставки
+  /// каждый раз падал бы в PIN-диалог.
+  Future<void> _toggleBiometric(bool value) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final prefs = await SharedPreferences.getInstance();
+
+    if (!value) {
+      await prefs.setBool('biometric_enabled', false);
+      if (!mounted) return;
+      setState(() => _biometricEnabled = false);
+      return;
+    }
+
+    try {
+      final available = await _localAuth.getAvailableBiometrics();
+      if (available.isEmpty) {
+        messenger.showSnackBar(const SnackBar(
+          content: Text('Биометрия не настроена в системе'),
+        ));
+        return;
+      }
+      final confirmed = await _localAuth.authenticate(
+        localizedReason: 'Подтвердите отпечаток для включения',
+        biometricOnly: true,
+        persistAcrossBackgrounding: true,
+      );
+      if (!confirmed) return;
+      await prefs.setBool('biometric_enabled', true);
+      if (!mounted) return;
+      setState(() => _biometricEnabled = true);
+    } on LocalAuthException catch (e) {
+      messenger.showSnackBar(SnackBar(
+        content: Text('Биометрия недоступна: ${e.code.name}'),
+      ));
+    } on Exception {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Не удалось включить вход по биометрии'),
+      ));
+    }
+  }
+
+  /// Удаляет PIN-код и выключает биометрию (с подтверждением).
+  Future<void> _confirmRemovePin() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Удалить PIN-код?'),
+        content: const Text(
+            'Вход в приложение перестанет запрашивать PIN-код и биометрию.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Отмена')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Удалить', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('pin_code');
+    await prefs.setBool('biometric_enabled', false);
+    if (!mounted) return;
+    setState(() {
+      _pinSet = false;
+      _biometricEnabled = false;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('🗑️ PIN-код удалён')),
+    );
+  }
+
+  /// Задаёт новый PIN-код (4 цифры) и сбрасывает привязку к биометрии.
+  Future<void> _setPin() async {
+    final pinController = TextEditingController();
+    final messenger = ScaffoldMessenger.of(context);
+
+    await showDialog(
       context: context,
       builder: (context) {
         return AlertDialog(
@@ -1185,11 +1316,20 @@ class _SettingsScreenState extends State<SettingsScreen>
                 child: const Text('Отмена')),
             ElevatedButton(
               onPressed: () async {
+                final pin = pinController.text.trim();
+                if (pin.length != 4) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('PIN-код — 4 цифры')),
+                  );
+                  return;
+                }
                 final prefs = await SharedPreferences.getInstance();
-                await prefs.setString('pin_code', pinController.text);
+                await prefs.setString('pin_code', pin);
+                // Новый PIN — биометрию нужно подтвердить заново.
+                await prefs.setBool('biometric_enabled', false);
                 if (!context.mounted) return;
                 Navigator.pop(context);
-                ScaffoldMessenger.of(context).showSnackBar(
+                messenger.showSnackBar(
                   const SnackBar(content: Text('✅ PIN-код установлен')),
                 );
               },
@@ -1199,6 +1339,8 @@ class _SettingsScreenState extends State<SettingsScreen>
         );
       },
     );
+
+    await _loadSecurityState();
   }
 
   void _enterSyncCode() {

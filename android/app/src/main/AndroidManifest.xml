@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <!-- Перехват push-уведомлений банков (Android 13+ требует запрос в рантайме) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Вход по отпечатку/лицу (local_auth) -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
