@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:local_auth/local_auth.dart';
+import 'package:local_auth_android/local_auth_android.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -68,9 +69,18 @@ class _SplashScreenState extends State<SplashScreen> {
   Future<bool> _authenticateWithBiometrics() async {
     try {
       return await _localAuth.authenticate(
-        localizedReason: 'Вход в «Домашнюю бухгалтерию»',
+        // Пробел вместо текста: Android BiometricPrompt требует непустой
+        // localizedReason, но системную надпись сканера дублировать не нужно.
+        localizedReason: ' ',
         biometricOnly: true,
         persistAcrossBackgrounding: true,
+        authMessages: const <AuthMessages>[
+          AndroidAuthMessages(
+            signInTitle: '',
+            signInHint: '',
+            cancelButton: 'Отмена',
+          ),
+        ],
       );
     } on LocalAuthException {
       return false;

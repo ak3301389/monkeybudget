@@ -15,6 +15,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:local_auth/local_auth.dart';
+import 'package:local_auth_android/local_auth_android.dart';
 
 class SettingsScreen extends StatefulWidget {
   final StorageService storageService;
@@ -1241,9 +1242,18 @@ class _SettingsScreenState extends State<SettingsScreen>
         return;
       }
       final confirmed = await _localAuth.authenticate(
-        localizedReason: 'Подтвердите отпечаток для включения',
+        // Пробел вместо текста: Android BiometricPrompt требует непустой
+        // localizedReason, но системную надпись сканера дублировать не нужно.
+        localizedReason: ' ',
         biometricOnly: true,
         persistAcrossBackgrounding: true,
+        authMessages: const <AuthMessages>[
+          AndroidAuthMessages(
+            signInTitle: '',
+            signInHint: '',
+            cancelButton: 'Отмена',
+          ),
+        ],
       );
       if (!confirmed) return;
       await prefs.setBool('biometric_enabled', true);
