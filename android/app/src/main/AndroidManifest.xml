@@ -76,6 +76,15 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <!-- Видимость приложений банков (Android 11+, API 30+).
+             Без этого PackageManager.getApplicationIcon() для приложений,
+             добавленных вручную, кидает NameNotFoundException: MainActivity
+             отдаёт во Flutter null и в списке рисуется стандартная иконка.
+             MAIN-фильтр легально открывает видимость лаунчер-приложений
+             (всех установленных банков) без QUERY_ALL_PACKAGES. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+        </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>

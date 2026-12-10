@@ -36,15 +36,12 @@ class BankIcon extends StatelessWidget {
   /// Стандартная иконка банка — запасной вариант во всех случаях.
   Widget get _fallback => Icon(Icons.account_balance, size: size * 0.75);
 
-  Widget _content() {
-    if (iconPath.trim().isNotEmpty) {
-      return Image.asset(
-        iconPath,
-        fit: BoxFit.contain,
-        errorBuilder: (_, __, ___) => _fallback,
-      );
-    }
-
+  /// Родная иконка приложения банка (или [_fallback], если её нет).
+  ///
+  /// Используется и когда [iconPath] пуст, и когда локальный asset
+  /// не открылся ([Image.asset] дал ошибку): битый путь не должен
+  /// оставлять пользователя со стандартной иконкой.
+  Widget _nativeIcon() {
     final package = packageName.trim();
     if (package.isEmpty) return _fallback;
 
@@ -62,5 +59,19 @@ class BankIcon extends StatelessWidget {
         );
       },
     );
+  }
+
+  Widget _content() {
+    if (iconPath.trim().isNotEmpty) {
+      return Image.asset(
+        iconPath,
+        fit: BoxFit.contain,
+        // Битый/устаревший путь в assets — пробуем иконку приложения,
+        // а не сразу стандартную.
+        errorBuilder: (_, __, ___) => _nativeIcon(),
+      );
+    }
+
+    return _nativeIcon();
   }
 }

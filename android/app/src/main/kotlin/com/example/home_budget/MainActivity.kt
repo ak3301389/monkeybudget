@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Path
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -108,7 +110,13 @@ class MainActivity : FlutterActivity() {
             )
             val canvas = Canvas(bitmap)
             drawable.setBounds(0, 0, APP_ICON_SIZE, APP_ICON_SIZE)
-            drawable.draw(canvas)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                drawable is AdaptiveIconDrawable
+            ) {
+                drawAdaptiveIcon(canvas, drawable)
+            } else {
+                drawable.draw(canvas)
+            }
             val out = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             bitmap.recycle()
@@ -117,6 +125,23 @@ class MainActivity : FlutterActivity() {
             Log.w(TAG, "can't load icon for $packageName: ${e.message}")
             null
         }
+    }
+
+    /**
+     * Рисует adaptive-иконку (Android 8+) так, как её показывает лаунчер.
+     *
+     * Слои adaptive-иконки занимают сетку 108dp с bleed-полями по краям,
+     * а лаунчер сверху накладывает маску (круг/сквиркл). Без маски в PNG
+     * попадают bleed-поля: фон залит до самых углов, логотип выглядит
+     * мельче и «квадратным» по сравнению с соседними иконками в списке.
+     */
+    private fun drawAdaptiveIcon(canvas: Canvas, drawable: AdaptiveIconDrawable) {
+        val radius = APP_ICON_SIZE / 2f
+        val mask = Path().apply { addCircle(radius, radius, radius, Path.Direction.CW) }
+        val checkpoint = canvas.save()
+        canvas.clipPath(mask)
+        drawable.draw(canvas)
+        canvas.restoreToCount(checkpoint)
     }
 
     /**
