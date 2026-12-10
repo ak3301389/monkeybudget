@@ -68,15 +68,21 @@ class _SplashScreenState extends State<SplashScreen> {
   /// ([LocalAuthException] и прочее): вызывающий код показывает PIN-диалог.
   Future<bool> _authenticateWithBiometrics() async {
     try {
+      // Сбрасываем возможное зависшее состояние (authInProgress) от прошлой
+      // попытки: иначе authenticate() сразу вернёт ошибку.
+      await _localAuth.stopAuthentication();
+    } catch (_) {
+      // Игнорируем: нечего останавливать или плагин недоступен.
+    }
+
+    try {
       return await _localAuth.authenticate(
-        // Пробел вместо текста: Android BiometricPrompt требует непустой
-        // localizedReason, но системную надпись сканера дублировать не нужно.
-        localizedReason: ' ',
+        localizedReason: 'Приложите палец',
         biometricOnly: true,
         persistAcrossBackgrounding: true,
         authMessages: const <AuthMessages>[
           AndroidAuthMessages(
-            signInTitle: '',
+            signInTitle: 'Вход',
             signInHint: '',
             cancelButton: 'Отмена',
           ),

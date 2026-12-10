@@ -63,6 +63,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _pinSet = false;
   bool _biometricEnabled = false;
 
+  /// Блокировка повторного нажатия на переключатель биометрии,
+  /// пока идёт системный запрос отпечатка/лица.
+  bool _biometricBusy = false;
+
   /// Плагин локальной аутентификации (отпечаток/лицо).
   final LocalAuthentication _localAuth = LocalAuthentication();
 
@@ -1035,7 +1039,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   title: const Text('Вход по биометрии'),
                   subtitle: const Text('Отпечаток или лицо вместо PIN-кода'),
                   value: _biometricEnabled,
-                  onChanged: _toggleBiometric,
+                  onChanged: _biometricBusy ? null : _toggleBiometric,
                 ),
               ],
             ],
@@ -1223,6 +1227,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// сохранился бы и на устройстве без настроенного отпечатка вход с заставки
   /// каждый раз падал бы в PIN-диалог.
   Future<void> _toggleBiometric(bool value) async {
+    // Повторное нажатие во время системного запроса игнорируем: иначе плагин
+    // падает с ошибкой authInProgress.
+    if (_biometricBusy) return;
+
     final messenger = ScaffoldMessenger.of(context);
     final prefs = await SharedPreferences.getInstance();
 
@@ -1233,6 +1241,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       return;
     }
 
+    setState(() => _biometricBusy = true);
     try {
       final available = await _localAuth.getAvailableBiometrics();
       if (available.isEmpty) {
@@ -1241,15 +1250,20 @@ class _SettingsScreenState extends State<SettingsScreen>
         ));
         return;
       }
+      // Сбрасываем возможное зависшее состояние (authInProgress) от прошлой
+      // попытки: иначе authenticate() сразу вернёт ошибку.
+      try {
+        await _localAuth.stopAuthentication();
+      } catch (_) {
+        // Игнорируем: нечего останавливать или плагин недоступен.
+      }
       final confirmed = await _localAuth.authenticate(
-        // Пробел вместо текста: Android BiometricPrompt требует непустой
-        // localizedReason, но системную надпись сканера дублировать не нужно.
-        localizedReason: ' ',
+        localizedReason: 'Приложите палец',
         biometricOnly: true,
         persistAcrossBackgrounding: true,
         authMessages: const <AuthMessages>[
           AndroidAuthMessages(
-            signInTitle: '',
+            signInTitle: 'Вход',
             signInHint: '',
             cancelButton: 'Отмена',
           ),
@@ -1267,6 +1281,8 @@ class _SettingsScreenState extends State<SettingsScreen>
       messenger.showSnackBar(const SnackBar(
         content: Text('Не удалось включить вход по биометрии'),
       ));
+    } finally {
+      if (mounted) setState(() => _biometricBusy = false);
     }
   }
 
