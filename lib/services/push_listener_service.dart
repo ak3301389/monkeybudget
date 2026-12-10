@@ -246,8 +246,9 @@ class PushListenerService {
   /// Срок жизни записи отладочного журнала.
   static const Duration debugTtl = Duration(days: 1);
 
-  /// Пакеты, уведомления которых заведомо не банковские: VPN-клиент
-  /// (v2raytun), аккумулятор (AccuBattery), системный UI и сам Android.
+  /// Пакеты, уведомления которых заведомо не банковские: VPN-клиенты
+  /// (v2raytun, Hiddify), аккумулятор (AccuBattery), системный UI, сам Android
+  /// и само приложение (его служебные уведомления).
   ///
   /// Отбрасываются в самом начале [_handleEvent] — до чтения bigText, до
   /// разбора парсером и до записи в [debugKey]: иначе диагностика забивается
@@ -255,8 +256,12 @@ class PushListenerService {
   static const Set<String> kIgnoredPackages = {
     'com.digibites.accubattery',
     'com.v2raytun.android',
+    // VPN (Hiddify) — постоянные уведомления о статусе подключения.
+    'app.hiddify.com',
     'com.android.systemui',
     'android',
+    // Само приложение: служебные уведомления («Перехват уведомлений» и т.п.).
+    'com.example.home_budget',
   };
 
   final SmsParserService _parser = SmsParserService();

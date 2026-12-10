@@ -40,6 +40,8 @@ class PushKeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // ВАЖНО: при перезапуске по START_STICKY система передаёт intent == null —
+        // это штатный старт, а не остановка, поэтому null обрабатываем как запуск.
         if (intent?.action == ACTION_STOP) {
             Log.i(TAG, "stop push keep-alive service")
             stopForegroundCompat()
@@ -47,17 +49,50 @@ class PushKeepAliveService : Service() {
             return START_NOT_STICKY
         }
 
-        return try {
+        // Уведомление строим в try: битый канал/иконка не должны ронять процесс.
+        val started = try {
             startForegroundCompat(buildNotification())
-            Log.i(TAG, "push keep-alive service is running in foreground")
-            START_STICKY
         } catch (e: Exception) {
-            // Например, ForegroundServiceStartNotAllowedException на Android 12+,
-            // если систему попросили из фона. Не роняем приложение.
+            // Например, нет разрешения POST_NOTIFICATIONS (Android 13+) или
+            // ForegroundServiceStartNotAllowedException на Android 12+.
             Log.e(TAG, "can't start foreground service: ${e.message}", e)
-            stopSelf()
-            START_NOT_STICKY
+            false
         }
+
+        if (!started) {
+            // startForeground не удался — обязательно уходим сами, иначе Android
+            // добьёт процесс за «startForegroundService без startForeground».
+            stopForegroundCompat()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        Log.i(TAG, "push keep-alive service is running in foreground")
+        return START_STICKY
+    }
+
+    /**
+     * Свайп приложения из «Недавних».
+     *
+     * `stopWithTask="false"` + `START_STICKY` обычно достаточно, но MIUI/OneUI
+     * вместе с задачей выгружают и процесс. Просим систему поднять службу
+     * снова: приложение уже в foreground-service состоянии, поэтому запрет
+     * Android 12+ на старт FGS из фона здесь не действует. Ошибку только логируем.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i(TAG, "task removed: keeping push keep-alive service alive")
+        val restart = Intent(applicationContext, PushKeepAliveService::class.java)
+            .setAction(ACTION_START)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                applicationContext.startForegroundService(restart)
+            } else {
+                applicationContext.startService(restart)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "can't restart push keep-alive service: ${e.message}", e)
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -71,20 +106,28 @@ class PushKeepAliveService : Service() {
     /** Канал уведомления (Android 8+): тихий, без звука и вибрации. */
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Перехват push банков",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description =
-                "Постоянное уведомление, пока включён перехват push-уведомлений банков"
-            setShowBadge(false)
-            enableVibration(false)
-            setSound(null, null)
+        try {
+            val manager =
+                getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            // Канал мог быть создан в прошлом запуске — повторно не создаём,
+            // иначе на части прошивок теряются пользовательские настройки канала.
+            if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Перехват push банков",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description =
+                    "Постоянное уведомление, пока включён перехват push-уведомлений банков"
+                setShowBadge(false)
+                enableVibration(false)
+                setSound(null, null)
+            }
+            manager.createNotificationChannel(channel)
+        } catch (e: Exception) {
+            // Канал — не повод падать: startForeground ниже сам сообщит об ошибке.
+            Log.e(TAG, "can't create notification channel: ${e.message}", e)
         }
-        manager.createNotificationChannel(channel)
     }
 
     /** Постоянное уведомление-«якорь» с переходом в приложение по тапу. */
@@ -136,16 +179,39 @@ class PushKeepAliveService : Service() {
         return PendingIntent.getActivity(this, 0, intent, flags)
     }
 
-    /** startForeground; на Android 10+ явно указываем тип specialUse. */
-    private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
+    /**
+     * Уводит службу в foreground и сообщает, удалось ли это.
+     *
+     * Тип `specialUse` появился только в API 34 (Android 14). На Android 10–13
+     * система не знает этот бит в манифесте, и проверка «тип из кода — подмножество
+     * типа из манифеста» падает с `IllegalArgumentException`
+     * (`foregroundServiceType 0x40000000 is not a subset of ... 0x0`): служба
+     * умирала сразу после старта, якорь не работал, процесс выгружался вместе с
+     * системным слушателем уведомлений. Поэтому тип передаём ТОЛЬКО с API 34,
+     * а ниже вызываем двухаргументный startForeground (он берёт тип из манифеста).
+     *
+     * true — служба в foreground.
+     */
+    private fun startForegroundCompat(notification: Notification): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+                return true
+            } catch (e: Exception) {
+                // Прошивка запретила specialUse — пробуем без явного типа.
+                Log.w(TAG, "specialUse startForeground failed: ${e.message}", e)
+            }
+        }
+        return try {
             startForeground(NOTIFICATION_ID, notification)
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "can't start foreground: ${e.message}", e)
+            false
         }
     }
 
