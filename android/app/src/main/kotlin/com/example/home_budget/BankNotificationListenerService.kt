@@ -30,9 +30,43 @@ import org.json.JSONObject
  */
 class BankNotificationListenerService : NotificationListenerService() {
 
+    /**
+     * Служба привязана системой — уведомления снова приходят.
+     *
+     * Дополнительно разово разбираем `activeNotifications`: на Xiaomi/HyperOS
+     * после обновления APK разрешение остаётся «выданным», но служба
+     * заморожена и `onNotificationPosted` по висящим в шторке push уже не
+     * вызывается. Без этого прохода такие уведомления теряются.
+     */
     override fun onListenerConnected() {
         super.onListenerConnected()
+        isConnected = true
         Log.i(TAG, "bank notification listener connected")
+        val active = try {
+            activeNotifications
+        } catch (e: Exception) {
+            Log.e(TAG, "can't read active notifications: ${e.message}", e)
+            null
+        } ?: return
+        for (sbn in active) {
+            // Ошибка разбора одного уведомления не должна ронять остальные.
+            try {
+                handle(sbn)
+            } catch (e: Exception) {
+                Log.e(TAG, "can't handle active notification: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * Служба отвязана системой (заморозка прошивкой, отзыв доступа,
+     * перезапуск). Dart-сторона увидит это через `isConnected` и напомнит
+     * переподключить разрешение.
+     */
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        isConnected = false
+        Log.w(TAG, "bank notification listener disconnected")
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -202,6 +236,21 @@ class BankNotificationListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "BankPushListener"
+
+        /**
+         * true — служба реально привязана системой прямо сейчас.
+         *
+         * Системное разрешение (`Settings.Secure.enabled_notification_listeners`)
+         * может быть выдано, но прошивка (Xiaomi/HyperOS) держит службу
+         * замороженной — тогда `onNotificationPosted` не вызывается. Флаг
+         * читает `MainActivity` (метод канала `isListenerConnected`), чтобы
+         * UI мог напомнить переподключить доступ.
+         *
+         * Значение живёт в процессе: после перезапуска процесса снова false
+         * до первого [onListenerConnected].
+         */
+        @Volatile
+        var isConnected: Boolean = false
 
         /** Файл prefs Flutter-плагина shared_preferences. */
         private const val PREFS_NAME = "FlutterSharedPreferences"

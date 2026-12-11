@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import android.util.Log
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -60,9 +61,22 @@ class MainActivity : FlutterFragmentActivity() {
             PUSH_KEEPALIVE_CHANNEL
         ).setMethodCallHandler { call, result ->
             when (call.method) {
-                "start" -> result.success(startPushKeepAlive())
+                "start" -> {
+                    // Просим систему перепривязать слушатель: на Xiaomi/HyperOS
+                    // после обновления APK служба остаётся замороженной, и без
+                    // rebind уведомления не приходят, хотя доступ «выдан».
+                    rebindListener()
+                    result.success(startPushKeepAlive())
+                }
+
                 "stop" -> result.success(stopPushKeepAlive())
                 "hasPermission" -> result.success(hasNotificationAccess())
+                "isListenerConnected" -> result.success(isListenerConnected())
+                "rebind" -> {
+                    rebindListener()
+                    result.success(true)
+                }
+
                 "openSettings" -> result.success(openNotificationAccessSettings())
                 else -> result.notImplemented()
             }
@@ -171,6 +185,38 @@ class MainActivity : FlutterFragmentActivity() {
             Log.e(TAG, "can't check notification access: ${e.message}", e)
             false
         }
+    }
+
+    /**
+     * Просит систему заново привязать слушатель уведомлений.
+     *
+     * `requestRebind` появился в Android 7.0 (API 24). Без него на
+     * Xiaomi/HyperOS после обновления APK служба остаётся замороженной:
+     * разрешение выдано, `onNotificationPosted` не вызывается.
+     * Ошибки не пробрасываем — перехват просто останется в текущем состоянии.
+     */
+    private fun rebindListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        try {
+            NotificationListenerService.requestRebind(
+                ComponentName(this, BankNotificationListenerService::class.java)
+            )
+            Log.i(TAG, "notification listener rebind requested")
+        } catch (e: Exception) {
+            Log.w(TAG, "can't request listener rebind: ${e.message}")
+        }
+    }
+
+    /**
+     * Реальная привязка слушателя: системное разрешение выдано И служба
+     * действительно подключена (`BankNotificationListenerService.isConnected`).
+     *
+     * false при выданном разрешении означает, что прошивка заморозила
+     * службу — push банков не приходят, нужно переподключить доступ.
+     */
+    private fun isListenerConnected(): Boolean {
+        if (!hasNotificationAccess()) return false
+        return BankNotificationListenerService.isConnected
     }
 
     /**

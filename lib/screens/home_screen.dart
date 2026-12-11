@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'dart:io';
 import '../config/feature_flags.dart';
 import '../models.dart';
@@ -230,6 +230,7 @@ class _HomeScreenState extends State<HomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkUpdates();
       _checkPaymentNotifications();
+      _checkPushListenerAccess();
     });
   }
 
@@ -262,6 +263,51 @@ class _HomeScreenState extends State<HomeScreen> {
       await notificationService.checkPayments(payments, accounts: accounts);
     } catch (e) {
       print('❌ Ошибка уведомлений о платежах: $e');
+    }
+  }
+
+  /// Напоминает переподключить доступ к уведомлениям после обновления APK.
+  ///
+  /// Xiaomi/HyperOS после установки новой версии оставляет разрешение
+  /// «выданным», но службу `BankNotificationListenerService` замораживает:
+  /// push банков перестают приходить. Проверка — только Android и только при
+  /// включённом перехвате: [PushListenerService.shouldPromptListenerRebind]
+  /// сравнивает `buildNumber` с сохранённым и смотрит фактическую привязку.
+  Future<void> _checkPushListenerAccess() async {
+    final service = PushListenerService.instance;
+    if (!service.isSupported) return;
+    try {
+      // Даём отработать стартовым проверкам (обновление, напоминания о
+      // платежах) и нативному requestRebind, чтобы диалоги не наложились.
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      if (!mounted) return;
+      if (!await service.shouldPromptListenerRebind()) return;
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Перехват уведомлений'),
+          content: const Text(
+              'После обновления приложения Android может приостановить перехват '
+              'уведомлений. Перейдите в настройки и переподключите разрешение '
+              'для "Бухгалтерии".'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Позже'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dialogContext);
+                service.openNotificationAccessSettings();
+              },
+              child: const Text('Открыть настройки'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      debugPrint('❌ Ошибка проверки доступа к уведомлениям: $e');
     }
   }
 

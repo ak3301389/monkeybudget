@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models.dart';
@@ -237,6 +238,10 @@ class PushListenerService {
   /// Кэш реестра банков. null — ещё не читали из prefs.
   List<BankConfig>? _banks;
 
+  /// Ключ prefs с `buildNumber` APK, при котором последний раз проверяли
+  /// привязку слушателя (защита от заморозки службы после обновления APK).
+  static const String lastCheckedBuildKey = 'last_push_checked_build';
+
   /// Android (не web и не настольные платформы).
   bool get isSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -269,6 +274,86 @@ class PushListenerService {
       await _nativeChannel.invokeMethod<bool>('openSettings');
     } catch (e) {
       debugPrint('push permission settings error: $e');
+    }
+    return false;
+  }
+
+  /// Реально ли служба уведомлений привязана к системе прямо сейчас.
+  ///
+  /// Разрешение может быть выдано ([hasPermission] == true), но прошивка
+  /// (Xiaomi/HyperOS) держит службу замороженной — уведомления тогда не
+  /// приходят. Kotlin отдаёт флаг `BankNotificationListenerService.isConnected`.
+  Future<bool> isListenerConnected() async {
+    if (!isSupported) return false;
+    try {
+      return await _nativeChannel.invokeMethod<bool>('isListenerConnected') ??
+          false;
+    } catch (e) {
+      debugPrint('push listener connection check error: $e');
+      return false;
+    }
+  }
+
+  /// Принудительно открывает системный экран «Доступ к уведомлениям».
+  ///
+  /// В отличие от [ensurePermission] не проверяет текущий доступ: нужно для
+  /// напоминания, когда разрешение выдано, но служба заморожена.
+  Future<bool> openNotificationAccessSettings() async {
+    if (!isSupported) return false;
+    try {
+      return await _nativeChannel.invokeMethod<bool>('openSettings') ?? false;
+    } catch (e) {
+      debugPrint('push settings open error: $e');
+      return false;
+    }
+  }
+
+  /// Нужно ли напомнить переподключить доступ к уведомлениям.
+  ///
+  /// true — APK обновился (сохранённый [lastCheckedBuildKey] не совпал с
+  /// текущим `buildNumber`) либо служба не привязана
+  /// ([isListenerConnected] == false) при выданном разрешении. Новый
+  /// `buildNumber` сразу сохраняется, чтобы диалог не повторялся каждый запуск.
+  Future<bool> shouldPromptListenerRebind() async {
+    if (!isSupported) return false;
+    final prefs = await _prefs;
+    // Напоминание имеет смысл только при включённом перехвате и выданном
+    // системном разрешении.
+    if (prefs.getBool(masterKey) != true) return false;
+    if (!await hasPermission()) return false;
+
+    final build = await _buildNumber();
+    final saved = prefs.getString(lastCheckedBuildKey);
+    var prompt = build != null && saved != build;
+
+    if (!prompt) {
+      // Разрешение выдано — проверяем фактическую привязку службы. После
+      // requestRebind система подключает её не мгновенно, поэтому пара повторов.
+      prompt = !await _waitListenerConnected();
+    }
+    if (!prompt) return false;
+    if (build != null) await prefs.setString(lastCheckedBuildKey, build);
+    return true;
+  }
+
+  /// `buildNumber` APK (на Android — `versionCode`); null — получить не удалось.
+  Future<String?> _buildNumber() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      final build = info.buildNumber.trim();
+      return build.isEmpty ? null : build;
+    } catch (e) {
+      debugPrint('package info error: $e');
+      return null;
+    }
+  }
+
+  /// Ждёт привязку слушателя: первая проверка сразу, дальше — с паузой.
+  Future<bool> _waitListenerConnected({int attempts = 3}) async {
+    for (var attempt = 0; attempt < attempts; attempt++) {
+      if (await isListenerConnected()) return true;
+      if (attempt == attempts - 1) break;
+      await Future<void>.delayed(const Duration(seconds: 1));
     }
     return false;
   }
