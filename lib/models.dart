@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 
 // ============================================================
 // БЕЗОПАСНОЕ ПРИВЕДЕНИЕ ЧИСЛОВЫХ ЗНАЧЕНИЙ ИЗ JSON
@@ -167,6 +167,139 @@ class SubCategory {
       );
 }
 
+// ============================================================
+// КАССОВЫЙ ЧЕК (QR ФНС / API proverkacheka.com)
+// ============================================================
+
+/// Позиция кассового чека.
+class ReceiptItem {
+  final String name;
+  final double price;
+  final double quantity;
+  final double sum;
+
+  const ReceiptItem({
+    required this.name,
+    this.price = 0,
+    this.quantity = 1,
+    this.sum = 0,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'price': price,
+        'quantity': quantity,
+        'sum': sum,
+      };
+
+  factory ReceiptItem.fromJson(Map<String, dynamic> json) => ReceiptItem(
+        name: json['name']?.toString() ?? '',
+        price: _asDouble(json['price']),
+        quantity: json['quantity'] == null ? 1 : _asDouble(json['quantity'], 1),
+        sum: _asDouble(json['sum']),
+      );
+}
+
+/// Данные кассового чека, прикреплённого к операции.
+///
+/// [items] может быть пустым, если нет токена API проверки чеков —
+/// тогда остаются только сумма, дата/время и реквизиты из QR.
+class ReceiptData {
+  final String? storeName;
+  final DateTime? dateTime;
+
+  /// Номер фискального накопителя.
+  final String? fn;
+
+  /// Номер фискального документа (поле `i` в QR).
+  final String? fd;
+
+  /// Фискальный признак документа.
+  final String? fp;
+
+  /// Исходный текст QR-кода.
+  final String? rawQr;
+
+  /// Итоговая сумма чека.
+  final double amount;
+
+  final List<ReceiptItem> items;
+
+  const ReceiptData({
+    this.storeName,
+    this.dateTime,
+    this.fn,
+    this.fd,
+    this.fp,
+    this.rawQr,
+    this.amount = 0,
+    this.items = const [],
+  });
+
+  bool get hasItems => items.isNotEmpty;
+
+  /// Сумма по позициям; если позиций нет — итоговая сумма чека.
+  double get total {
+    if (items.isEmpty) return amount;
+    return items.fold<double>(0, (sum, item) => sum + item.sum);
+  }
+
+  ReceiptData copyWith({
+    String? storeName,
+    DateTime? dateTime,
+    String? fn,
+    String? fd,
+    String? fp,
+    String? rawQr,
+    double? amount,
+    List<ReceiptItem>? items,
+  }) {
+    return ReceiptData(
+      storeName: storeName ?? this.storeName,
+      dateTime: dateTime ?? this.dateTime,
+      fn: fn ?? this.fn,
+      fd: fd ?? this.fd,
+      fp: fp ?? this.fp,
+      rawQr: rawQr ?? this.rawQr,
+      amount: amount ?? this.amount,
+      items: items ?? this.items,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'storeName': storeName,
+        'dateTime': dateTime?.toIso8601String(),
+        'fn': fn,
+        'fd': fd,
+        'fp': fp,
+        'rawQr': rawQr,
+        'amount': amount,
+        'items': items.map((item) => item.toJson()).toList(),
+      };
+
+  factory ReceiptData.fromJson(Map<String, dynamic> json) {
+    final rawItems = json['items'];
+    return ReceiptData(
+      storeName: json['storeName']?.toString(),
+      dateTime: json['dateTime'] != null
+          ? DateTime.tryParse(json['dateTime'].toString())
+          : null,
+      fn: json['fn']?.toString(),
+      fd: json['fd']?.toString(),
+      fp: json['fp']?.toString(),
+      rawQr: json['rawQr']?.toString(),
+      amount: _asDouble(json['amount']),
+      items: rawItems is List
+          ? rawItems
+              .whereType<Map>()
+              .map((item) =>
+                  ReceiptItem.fromJson(Map<String, dynamic>.from(item)))
+              .toList()
+          : const [],
+    );
+  }
+}
+
 class Transaction {
   final String id;
   final double amount;
@@ -187,6 +320,9 @@ class Transaction {
   /// Сумма зачисления при переводе в другую валюту (у счёта-получателя своя валюта).
   final double? toAmount;
 
+  /// Прикреплённый кассовый чек (QR ФНС).
+  final ReceiptData? receipt;
+
   Transaction({
     required this.id,
     required this.amount,
@@ -201,6 +337,7 @@ class Transaction {
     this.plannedDate,
     this.currency,
     this.toAmount,
+    this.receipt,
   });
 
   bool get isTransfer => toAccountId != null;
@@ -222,6 +359,8 @@ class Transaction {
     String? currency,
     double? toAmount,
     bool clearToAmount = false,
+    ReceiptData? receipt,
+    bool clearReceipt = false,
   }) {
     return Transaction(
       id: id,
@@ -237,6 +376,7 @@ class Transaction {
       plannedDate: plannedDate ?? this.plannedDate,
       currency: currency ?? this.currency,
       toAmount: clearToAmount ? null : (toAmount ?? this.toAmount),
+      receipt: clearReceipt ? null : (receipt ?? this.receipt),
     );
   }
 
@@ -254,6 +394,7 @@ class Transaction {
         'plannedDate': plannedDate?.toIso8601String(),
         'currency': currency,
         'toAmount': toAmount,
+        'receipt': receipt?.toJson(),
       };
 
   factory Transaction.fromJson(Map<String, dynamic> json) => Transaction(
@@ -274,6 +415,10 @@ class Transaction {
             : null,
         currency: json['currency']?.toString(),
         toAmount: json['toAmount'] == null ? null : _asDouble(json['toAmount']),
+        receipt: json['receipt'] is Map
+            ? ReceiptData.fromJson(
+                Map<String, dynamic>.from(json['receipt'] as Map))
+            : null,
       );
 }
 
@@ -649,4 +794,3 @@ class BankConfig {
   String toString() =>
       'BankConfig($packageName, $bankName, $accountNames, $defaultIndex)';
 }
-

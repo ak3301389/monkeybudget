@@ -760,11 +760,44 @@ class _HomeScreenState extends State<HomeScreen> {
     List<AccountOption> pushCandidates = const [];
     String? pushPackage;
 
+    // Прикреплённый чек и признак загрузки списка товаров из API.
+    ReceiptData? attachedReceipt;
+    bool receiptBusy = false;
+    // Текст заметки, подставленный из push (считаем его «сырым»).
+    String pushNoteText = '';
+
     showDialog(
       context: context,
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setState) {
+            Future<void> attachReceipt() async {
+              if (receiptBusy) return;
+              setState(() => receiptBusy = true);
+              ReceiptData? data;
+              try {
+                data = await _pickReceiptQr(context);
+              } finally {
+                if (context.mounted) setState(() => receiptBusy = false);
+              }
+              if (data == null || !context.mounted) return;
+              final receiptData = data;
+              final noteText = noteController.text.trim();
+              setState(() {
+                attachedReceipt = receiptData;
+                if (amountController.text.trim().isEmpty &&
+                    receiptData.amount > 0) {
+                  amountController.text =
+                      _formatAmountForInput(receiptData.amount);
+                }
+                final store = receiptData.storeName?.trim() ?? '';
+                if (store.isNotEmpty &&
+                    (noteText.isEmpty || noteText == pushNoteText)) {
+                  noteController.text = store;
+                }
+              });
+            }
+
             return AlertDialog(
               title: Text(isIncome ? 'Добавить доход' : 'Добавить расход'),
               content: SingleChildScrollView(
@@ -858,6 +891,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                         picked.event.raw.isNotEmpty
                                             ? picked.event.raw
                                             : picked.event.note;
+                                    pushNoteText = noteController.text;
                                     selectedDate = picked.event.date;
                                     pushCandidates = picked.resolved.candidates;
                                     pushPackage = picked.event.packageName;
@@ -899,7 +933,79 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 4),
+                    OutlinedButton.icon(
+                      onPressed: receiptBusy ? null : attachReceipt,
+                      icon: receiptBusy
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.receipt_long, size: 18),
+                      label: Text(
+                        receiptBusy
+                            ? 'Загрузка чека…'
+                            : (attachedReceipt == null
+                                ? 'Прикрепить чек (QR)'
+                                : 'Заменить чек (QR)'),
+                      ),
+                    ),
+                    if (attachedReceipt != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                          decoration: BoxDecoration(
+                            color: Colors.grey.shade100,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.grey.shade300),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.receipt,
+                                  size: 20, color: Colors.teal),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if ((attachedReceipt!.storeName ?? '')
+                                        .trim()
+                                        .isNotEmpty)
+                                      Text(
+                                        attachedReceipt!.storeName!.trim(),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    Text(
+                                      attachedReceipt!.hasItems
+                                          ? 'Позиций: ${attachedReceipt!.items.length}'
+                                          : _receiptRequisitesText(
+                                              attachedReceipt!),
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.grey.shade700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.close, size: 18),
+                                tooltip: 'Открепить',
+                                onPressed: () =>
+                                    setState(() => attachedReceipt = null),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 8),
                     Autocomplete<String>(
                       initialValue:
                           TextEditingValue(text: selectedCategory ?? ''),
@@ -1151,6 +1257,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       date: selectedDate,
                       accountId: selectedAccountId,
                       currency: getAccountCurrency(selectedAccountId, accounts),
+                      receipt: attachedReceipt,
                     ));
                     widget.storageService.saveLastAccountId(selectedAccountId);
                     widget.storageService.saveLastCategory(selectedCategory!);
@@ -1281,7 +1388,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _showScannedReceipt(Map<String, dynamic> data) {
+  void _showScannedReceipt(ReceiptData data) {
     if (accounts.isEmpty || expenseCategories.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -1290,8 +1397,9 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    final amountController =
-        TextEditingController(text: data['amount'].toString());
+    final amountController = TextEditingController(
+        text: data.amount > 0 ? _formatAmountForInput(data.amount) : '');
+    final storeName = data.storeName?.trim() ?? '';
     String selectedAccount = accounts.first.id;
     String selectedCategory = expenseCategories.first.name;
 
@@ -1350,9 +1458,10 @@ class _HomeScreenState extends State<HomeScreen> {
                       amount: amount,
                       category: selectedCategory,
                       isIncome: false,
-                      note: 'Из чека',
-                      date: DateTime.now(),
+                      note: storeName.isNotEmpty ? storeName : 'Из чека',
+                      date: data.dateTime ?? DateTime.now(),
                       accountId: selectedAccount,
+                      receipt: data,
                     ));
 
                     Navigator.pop(context);
@@ -1455,19 +1564,19 @@ class _HomeScreenState extends State<HomeScreen> {
                             isTransfer: true,
                             onPicked: (picked) {
                               setState(() {
-                                amountController.text = _formatAmountForInput(
-                                    picked.event.amount);
+                                amountController.text =
+                                    _formatAmountForInput(picked.event.amount);
                                 selectedDate = picked.event.date;
                                 // Отправитель — счёт банка из уведомления,
                                 // получателя выбирает пользователь.
-                                final resolvedId =
-                                    picked.resolved.accountId;
+                                final resolvedId = picked.resolved.accountId;
                                 if (resolvedId != null &&
                                     accounts.any((a) => a.id == resolvedId)) {
                                   fromAccountId = resolvedId;
                                   if (toAccountId == fromAccountId) {
                                     toAccountId = accounts
-                                        .firstWhere((a) => a.id != fromAccountId,
+                                        .firstWhere(
+                                            (a) => a.id != fromAccountId,
                                             orElse: () => accounts.first)
                                         .id;
                                   }
@@ -2913,6 +3022,94 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (e) {
       return double.tryParse(input) ?? 0;
     }
+  }
+
+  /// Выбор способа прикрепления чека и разбор QR (камера / вставка текста).
+  Future<ReceiptData?> _pickReceiptQr(BuildContext dialogContext) async {
+    final method = await showDialog<String>(
+      context: dialogContext,
+      builder: (choiceContext) => AlertDialog(
+        title: const Text('Прикрепить чек'),
+        content: const Text(
+            'Отсканируйте QR-код с чека камерой или вставьте его текст. '
+            'Список товаров загружается при заданном токене API в настройках.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(choiceContext),
+            child: const Text('Отмена'),
+          ),
+          TextButton.icon(
+            onPressed: () => Navigator.pop(choiceContext, 'text'),
+            icon: const Icon(Icons.paste, size: 18),
+            label: const Text('Вставить текст'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.pop(choiceContext, 'camera'),
+            icon: const Icon(Icons.qr_code_scanner, size: 18),
+            label: const Text('Камера'),
+          ),
+        ],
+      ),
+    );
+    if (method == null) return null;
+
+    String? qr;
+    if (method == 'camera') {
+      if (!mounted) return null;
+      qr = await Navigator.push<String>(
+        context,
+        MaterialPageRoute(builder: (routeContext) => const ScannerScreen()),
+      );
+    } else {
+      if (!dialogContext.mounted) return null;
+      qr = await _askQrText(dialogContext);
+    }
+    if (qr == null || qr.trim().isEmpty) return null;
+    return ScannerService().parseReceipt(qr.trim());
+  }
+
+  Future<String?> _askQrText(BuildContext dialogContext) async {
+    final controller = TextEditingController();
+    final result = await showDialog<String>(
+      context: dialogContext,
+      builder: (inputContext) => AlertDialog(
+        title: const Text('QR-код чека'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            labelText: 'Текст QR',
+            hintText: 't=20240115T1830&s=1250.50&fn=...&i=...&fp=...&n=1',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(inputContext),
+            child: const Text('Отмена'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              final text = controller.text.trim();
+              Navigator.pop(inputContext, text.isEmpty ? null : text);
+            },
+            child: const Text('Прикрепить'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    return result;
+  }
+
+  /// Реквизиты чека одной строкой (когда позиции не загружены).
+  String _receiptRequisitesText(ReceiptData receipt) {
+    final parts = <String>[];
+    if ((receipt.fn ?? '').isNotEmpty) parts.add('ФН ${receipt.fn}');
+    if ((receipt.fd ?? '').isNotEmpty) parts.add('ФД ${receipt.fd}');
+    if (parts.isEmpty) return 'Реквизиты чека';
+    return parts.join(' · ');
   }
 
   /// Открывает список распознанных SMS и подставляет выбранную операцию.

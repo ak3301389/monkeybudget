@@ -90,8 +90,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
 
   /// Сумма операции с учётом валюты (для перевода — обе валюты).
   String _formatTransactionAmount(Transaction transaction) {
-    final fromCurrency =
-        getTransactionCurrency(transaction, widget.accounts);
+    final fromCurrency = getTransactionCurrency(transaction, widget.accounts);
     if (transaction.isTransfer &&
         transaction.toAccountId != null &&
         normalizeCurrency(fromCurrency) !=
@@ -133,14 +132,15 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     // Фильтр по дате
     if (_filterDateStart != null) {
       list = list
-          .where((t) =>
-              t.date.isAfter(_filterDateStart!.subtract(const Duration(days: 1))))
+          .where((t) => t.date
+              .isAfter(_filterDateStart!.subtract(const Duration(days: 1))))
           .toList();
     }
 
     if (_filterDateEnd != null) {
       list = list
-          .where((t) => t.date.isBefore(_filterDateEnd!.add(const Duration(days: 1))))
+          .where((t) =>
+              t.date.isBefore(_filterDateEnd!.add(const Duration(days: 1))))
           .toList();
     }
 
@@ -335,7 +335,8 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                     contentPadding: const EdgeInsets.symmetric(horizontal: 8),
                   ),
                   items: [
-                    const DropdownMenuItem(value: 'all', child: Text('Все счета')),
+                    const DropdownMenuItem(
+                        value: 'all', child: Text('Все счета')),
                     ...widget.accounts.map((a) =>
                         DropdownMenuItem(value: a.id, child: Text(a.name))),
                   ],
@@ -354,8 +355,8 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                       child: InkWell(
                         onTap: () => _selectDateRange(),
                         child: Container(
-                          padding:
-                              const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+                          padding: const EdgeInsets.symmetric(
+                              vertical: 12, horizontal: 8),
                           decoration: BoxDecoration(
                             color:
                                 Theme.of(context).brightness == Brightness.dark
@@ -596,6 +597,16 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
             ],
           ),
           onTap: () => _showActionDialog(transaction),
+          trailing: transaction.receipt == null
+              ? null
+              : IconButton(
+                  icon: const Icon(Icons.receipt_long, color: Colors.teal),
+                  tooltip: 'Чек',
+                  onPressed: () => _showReceiptSheet(
+                    transaction.receipt!,
+                    getTransactionCurrency(transaction, widget.accounts),
+                  ),
+                ),
           // ⭐ УБРАЛИ КНОПКУ КОРЗИНЫ
         ),
       ),
@@ -939,12 +950,212 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                 Navigator.pop(context);
               },
               style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-              child: const Text('Удалить', style: TextStyle(color: Colors.white)),
+              child:
+                  const Text('Удалить', style: TextStyle(color: Colors.white)),
             ),
           ],
         );
       },
     );
+  }
+
+  /// Модалка с содержимым кассового чека.
+  void _showReceiptSheet(ReceiptData receipt, String currency) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (context) {
+        final items = receipt.items;
+        final total = receipt.total;
+        const bold = TextStyle(
+          fontWeight: FontWeight.bold,
+          fontFamily: 'monospace',
+        );
+        final header = TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.bold,
+          color: Colors.grey.shade700,
+        );
+        const cell = TextStyle(fontSize: 13, fontFamily: 'monospace');
+
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(context).size.height * 0.85,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Center(
+                    child: Text(
+                      'КАССОВЫЙ ЧЕК',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 2,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  if ((receipt.storeName ?? '').trim().isNotEmpty)
+                    Center(
+                      child: Text(
+                        receipt.storeName!.trim(),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  if (receipt.dateTime != null)
+                    Center(
+                      child: Text(
+                        _formatReceiptDateTime(receipt.dateTime!),
+                        style: TextStyle(
+                            fontSize: 12, color: Colors.grey.shade700),
+                      ),
+                    ),
+                  const Divider(height: 24),
+                  if (items.isEmpty) ...[
+                    const Text(
+                      'Список товаров недоступен',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Чтобы загружать позиции чека, задайте токен API '
+                      'проверки чеков в Настройках (proverkacheka.com). '
+                      'Сейчас сохранены сумма и реквизиты из QR.',
+                      style:
+                          TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                    ),
+                  ] else ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: Text('Название', style: header),
+                        ),
+                        Expanded(
+                          flex: 2,
+                          child: Text('Цена × Кол-во',
+                              textAlign: TextAlign.right, style: header),
+                        ),
+                        Expanded(
+                          flex: 2,
+                          child: Text('Сумма',
+                              textAlign: TextAlign.right, style: header),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    for (final item in items)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: Text(item.name, style: cell),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                '${_receiptNumber(item.price)} × '
+                                '${_receiptNumber(item.quantity)}',
+                                textAlign: TextAlign.right,
+                                style: cell,
+                              ),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                _receiptNumber(item.sum),
+                                textAlign: TextAlign.right,
+                                style: cell,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                  const Divider(height: 24),
+                  Row(
+                    children: [
+                      const Expanded(child: Text('ИТОГО', style: bold)),
+                      Text(formatMoney(total, currency), style: bold),
+                    ],
+                  ),
+                  const Divider(height: 24),
+                  Text('Реквизиты', style: header),
+                  ..._receiptRequisiteRows(receipt),
+                  const SizedBox(height: 8),
+                  Center(
+                    child: TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Закрыть'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  String _receiptNumber(double value) {
+    if (value == value.roundToDouble()) return value.toInt().toString();
+    return value.toStringAsFixed(2);
+  }
+
+  String _formatReceiptDateTime(DateTime date) {
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(date.day)}.${two(date.month)}.${date.year} '
+        '${two(date.hour)}:${two(date.minute)}';
+  }
+
+  List<Widget> _receiptRequisiteRows(ReceiptData receipt) {
+    final rows = <Widget>[];
+    void add(String label, String? value) {
+      if (value == null || value.trim().isEmpty) return;
+      rows.add(Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 32,
+              child: Text(
+                label,
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+              ),
+            ),
+            Expanded(
+              child: Text(
+                value.trim(),
+                style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+              ),
+            ),
+          ],
+        ),
+      ));
+    }
+
+    add('ФН', receipt.fn);
+    add('ФД', receipt.fd);
+    add('ФП', receipt.fp);
+    if (rows.isEmpty) {
+      rows.add(Text(
+        'Реквизиты не распознаны',
+        style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+      ));
+    }
+    return rows;
   }
 
   Widget _buildTransactionLeading(Transaction transaction) {

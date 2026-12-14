@@ -7,6 +7,7 @@ import '../services/backup_service.dart';
 import '../services/bank_account_resolver.dart';
 import '../services/bank_registry_service.dart';
 import '../services/push_listener_service.dart';
+import '../services/scanner_service.dart';
 import '../services/storage_service.dart';
 import '../utils/money.dart';
 import '../widgets/bank_icon.dart';
@@ -58,6 +59,9 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// Банки для перехвата из реестра (prefs['user_banks']).
   List<BankConfig> _banks = const [];
 
+  /// Токен API проверки чеков (prefs['receipt_api_token']).
+  String _receiptToken = '';
+
   /// Защита входа: PIN-код (prefs['pin_code']) и биометрия
   /// (prefs['biometric_enabled']).
   bool _pinSet = false;
@@ -80,6 +84,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _checkAuth();
     _loadPushState();
     _loadSecurityState();
+    _loadReceiptToken();
   }
 
   @override
@@ -356,8 +361,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       : ListView.separated(
                           shrinkWrap: true,
                           itemCount: entries.length,
-                          separatorBuilder: (_, __) =>
-                              const Divider(height: 1),
+                          separatorBuilder: (_, __) => const Divider(height: 1),
                           itemBuilder: (context, index) => _debugTile(
                             entries[index],
                             onAddToBanks: () async {
@@ -540,16 +544,15 @@ class _SettingsScreenState extends State<SettingsScreen>
     String? presetPackage,
   }) async {
     final isEdit = initial != null;
-    final packageController =
-        TextEditingController(text: initial?.packageName ?? presetPackage ?? '');
+    final packageController = TextEditingController(
+        text: initial?.packageName ?? presetPackage ?? '');
     final nameController = TextEditingController(text: initial?.bankName ?? '');
 
     // Счета: из настроек банка или одна пустая строка для нового банка.
     final accounts = <TextEditingController>[
-      for (final name
-          in (initial != null && initial.accountNames.isNotEmpty)
-              ? initial.accountNames
-              : const [''])
+      for (final name in (initial != null && initial.accountNames.isNotEmpty)
+          ? initial.accountNames
+          : const [''])
         TextEditingController(text: name),
     ];
     // Все созданные контроллеры — удалённые строки тоже нужно освобождать.
@@ -578,8 +581,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               final bankName = nameController.text.trim();
               final names = <String>[
                 for (final controller in accounts)
-                  if (controller.text.trim().isNotEmpty)
-                    controller.text.trim(),
+                  if (controller.text.trim().isNotEmpty) controller.text.trim(),
               ];
               if (packageName.isEmpty) {
                 setDialogState(
@@ -708,8 +710,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                               ChoiceChip(
                                 label: Text(accounts[index].text.trim()),
                                 selected: defaultIndex == index,
-                                onSelected: (_) => setDialogState(
-                                    () => defaultIndex = index),
+                                onSelected: (_) =>
+                                    setDialogState(() => defaultIndex = index),
                               ),
                           ],
                         ),
@@ -991,6 +993,20 @@ class _SettingsScreenState extends State<SettingsScreen>
         ],
         const SizedBox(height: 16),
         Card(
+          child: ListTile(
+            leading: const Icon(Icons.receipt_long),
+            title: const Text('Токен API проверки чеков'),
+            subtitle: Text(
+              _receiptToken.isEmpty
+                  ? 'Не задан — из QR только сумма и реквизиты (ФН/ФД/ФП)'
+                  : 'Задан — по QR загружается список товаров (proverkacheka.com)',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _editReceiptToken,
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
           child: Column(
             children: [
               ListTile(
@@ -1022,8 +1038,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                     : 'Защита входа'),
                 trailing: _pinSet
                     ? IconButton(
-                        icon: const Icon(Icons.delete_outline,
-                            color: Colors.red),
+                        icon:
+                            const Icon(Icons.delete_outline, color: Colors.red),
                         tooltip: 'Удалить PIN-код',
                         onPressed: _confirmRemovePin,
                       )
@@ -1206,6 +1222,75 @@ class _SettingsScreenState extends State<SettingsScreen>
       );
     }
     setState(() => _isBusy = false);
+  }
+
+  /// Токен API проверки чеков (список товаров по QR ФНС).
+  Future<void> _loadReceiptToken() async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString(ScannerService.apiTokenKey) ?? '';
+    if (!mounted) return;
+    setState(() => _receiptToken = token);
+  }
+
+  /// Ввод/очистка токена proverkacheka.com.
+  Future<void> _editReceiptToken() async {
+    final controller = TextEditingController(text: _receiptToken);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Токен API проверки чеков'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Токен с proverkacheka.com (личный кабинет). С ним по QR '
+                'чека загружается список товаров. Без токена сохраняются '
+                'только сумма и реквизиты (ФН/ФД/ФП).',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Токен',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            if (_receiptToken.isNotEmpty)
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, ''),
+                child: const Text('Очистить'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Отмена'),
+            ),
+            ElevatedButton(
+              onPressed: () =>
+                  Navigator.pop(dialogContext, controller.text.trim()),
+              child: const Text('Сохранить'),
+            ),
+          ],
+        );
+      },
+    );
+    controller.dispose();
+    if (result == null) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    if (result.isEmpty) {
+      await prefs.remove(ScannerService.apiTokenKey);
+    } else {
+      await prefs.setString(ScannerService.apiTokenKey, result);
+    }
+    if (!mounted) return;
+    setState(() => _receiptToken = result);
   }
 
   /// Читает PIN-код и флаг биометрии из prefs.
