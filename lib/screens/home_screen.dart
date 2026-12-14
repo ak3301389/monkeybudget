@@ -647,6 +647,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     onAddExpense: () => _showIncomeExpenseDialog(false),
                     onAddTransfer: _showTransferDialog,
                     onScanReceipt: _showScannerDialog,
+                    onPickReceiptQr: _pickReceiptQr,
+                    receiptRequisitesText: _receiptRequisitesText,
                   )
                 : currentView == 1
                     ? AccountsScreen(

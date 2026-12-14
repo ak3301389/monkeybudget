@@ -22,6 +22,12 @@ class TransactionsScreen extends StatefulWidget {
   final VoidCallback onAddTransfer;
   final VoidCallback onScanReceipt;
 
+  /// Выбор и разбор QR кассового чека (реализация из HomeScreen).
+  final Future<ReceiptData?> Function(BuildContext) onPickReceiptQr;
+
+  /// Реквизиты чека одной строкой (реализация из HomeScreen).
+  final String Function(ReceiptData) receiptRequisitesText;
+
   const TransactionsScreen({
     super.key,
     required this.transactions,
@@ -41,6 +47,8 @@ class TransactionsScreen extends StatefulWidget {
     required this.onAddExpense,
     required this.onAddTransfer,
     required this.onScanReceipt,
+    required this.onPickReceiptQr,
+    required this.receiptRequisitesText,
   });
 
   @override
@@ -770,6 +778,11 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     bool isIncome = transaction.isIncome;
     DateTime selectedDate = transaction.date;
 
+    // Прикреплённый чек и признак его удаления при сохранении.
+    ReceiptData? editedReceipt = transaction.receipt;
+    bool clearReceipt = false;
+    bool receiptBusy = false;
+
     final categoriesList =
         isIncome ? widget.incomeCategories : widget.expenseCategories;
     final categoryNames = categoriesList.map((c) => c.name).toSet().toList();
@@ -792,6 +805,27 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
             if (selectedSubCategory != null &&
                 !availableSubs.contains(selectedSubCategory)) {
               selectedSubCategory = null;
+            }
+
+            Future<void> attachReceipt() async {
+              if (receiptBusy) return;
+              setState(() => receiptBusy = true);
+              ReceiptData? data;
+              try {
+                data = await widget.onPickReceiptQr(context);
+              } finally {
+                if (context.mounted) setState(() => receiptBusy = false);
+              }
+              if (data == null || !context.mounted) return;
+              final receiptData = data;
+              setState(() {
+                editedReceipt = receiptData;
+                clearReceipt = false;
+                final store = receiptData.storeName?.trim() ?? '';
+                if (store.isNotEmpty && noteController.text.trim().isEmpty) {
+                  noteController.text = store;
+                }
+              });
             }
 
             return AlertDialog(
@@ -880,6 +914,103 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                         border: OutlineInputBorder(),
                       ),
                     ),
+                    const SizedBox(height: 12),
+                    if (editedReceipt == null)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: OutlinedButton.icon(
+                          onPressed: receiptBusy ? null : attachReceipt,
+                          icon: receiptBusy
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.receipt_long, size: 18),
+                          label: Text(receiptBusy
+                              ? 'Загрузка чека…'
+                              : 'Прикрепить чек (QR)'),
+                        ),
+                      )
+                    else
+                      Container(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade100,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.grey.shade300),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.receipt,
+                                size: 20, color: Colors.teal),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    (editedReceipt!.storeName ?? '')
+                                            .trim()
+                                            .isNotEmpty
+                                        ? editedReceipt!.storeName!.trim()
+                                        : 'Чек ФНС',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  Text(
+                                    editedReceipt!.hasItems
+                                        ? 'Позиций: ${editedReceipt!.items.length}'
+                                        : widget.receiptRequisitesText(
+                                            editedReceipt!),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey.shade700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (receiptBusy)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 8),
+                                child: SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              )
+                            else
+                              TextButton(
+                                onPressed: attachReceipt,
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                child: const Text('Заменить'),
+                              ),
+                            IconButton(
+                              icon: const Icon(Icons.close, size: 18),
+                              tooltip: 'Открепить',
+                              onPressed: receiptBusy
+                                  ? null
+                                  : () => setState(() {
+                                        editedReceipt = null;
+                                        clearReceipt = true;
+                                      }),
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -910,6 +1041,8 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                       currency: fromCurrency,
                       clearToAmount: normalizeCurrency(fromCurrency) ==
                           normalizeCurrency(toCurrency),
+                      receipt: editedReceipt,
+                      clearReceipt: clearReceipt,
                     );
 
                     if (isDuplicate) {
