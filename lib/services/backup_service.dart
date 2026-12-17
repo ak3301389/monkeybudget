@@ -1,12 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models.dart' as models;
 import 'storage_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'backup_web_helper_stub.dart'
+    if (dart.library.html) 'backup_web_helper_web.dart';
 
 class BackupService {
   final StorageService storageService;
@@ -19,6 +22,16 @@ class BackupService {
   Future<String> saveToPhone() async {
     final data = storageService.exportAllData();
     final fileName = 'backup_${DateTime.now().millisecondsSinceEpoch}.json';
+
+    // Web: dart:io недоступен — скачиваем файл через браузер (Blob + <a download>).
+    if (kIsWeb) {
+      const webFileName = 'home_budget_backup.json';
+      final ok = await downloadBackupInBrowser(data, webFileName);
+      if (!ok) {
+        throw UnsupportedError('Не удалось скачать файл в браузере');
+      }
+      return webFileName;
+    }
 
     try {
       final downloadsDir = Directory('/storage/emulated/0/Download');
@@ -429,7 +442,23 @@ class BackupService {
     }
   }
 
+  /// Восстановление из содержимого JSON (используется в Web, где нет File).
+  Future<bool> restoreFromJsonData(String jsonData) async {
+    try {
+      storageService.importAllData(jsonData);
+      return true;
+    } catch (e) {
+      debugPrint('Restore from data error: $e');
+      return false;
+    }
+  }
+
   Future<bool> restoreFromFile(String filePath) async {
+    // Web: путь к файлу недоступен (dart:io отсутствует).
+    if (kIsWeb) {
+      debugPrint('Restore from file path is not supported on web');
+      return false;
+    }
     try {
       final file = File(filePath);
       if (!await file.exists()) return false;

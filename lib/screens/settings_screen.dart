@@ -1,7 +1,9 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'dart:convert';
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:file_picker/file_picker.dart';
 import '../models.dart';
 import '../services/backup_service.dart';
 import '../services/bank_account_resolver.dart';
@@ -45,6 +47,10 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen>
     with WidgetsBindingObserver {
   bool _isBusy = false;
+
+  /// Защита от повторного нажатия именно на «Войти через Google».
+  /// Не зависит от _isBusy, чтобы вход не блокировался другими операциями.
+  bool _googleSignInBusy = false;
   String _version = '';
   String? _userEmail;
 
@@ -79,6 +85,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   @override
   void initState() {
     super.initState();
+    _isBusy = false;
+    _googleSignInBusy = false;
     WidgetsBinding.instance.addObserver(this);
     _loadVersion();
     _checkAuth();
@@ -809,7 +817,9 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   Future<void> _signInWithGoogle() async {
-    if (_isBusy) return;
+    // Блокируем только повторное нажатие на вход, а не по _isBusy.
+    if (_googleSignInBusy) return;
+    _googleSignInBusy = true;
     setState(() => _isBusy = true);
     try {
       String? email;
@@ -821,7 +831,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       } else {
         // Android: нативный Google Sign-In → обмен на credential Firebase.
         final GoogleSignInAccount? googleUser = await GoogleSignIn().signIn();
-        if (googleUser == null) return;
+        if (googleUser == null) {
+          debugPrint('⚠️ Google Sign-In отменён (googleUser == null)');
+          return;
+        }
 
         final GoogleSignInAuthentication googleAuth =
             await googleUser.authentication;
@@ -849,11 +862,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       // подтянулись операции, сохранённые с телефона.
       await _restoreFromFirebase();
     } catch (e) {
+      debugPrint('❌ Ошибка входа через Google: $e');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('❌ Ошибка: $e')),
+        SnackBar(content: Text('❌ Ошибка входа: $e')),
       );
     } finally {
+      _googleSignInBusy = false;
       if (mounted) setState(() => _isBusy = false);
     }
   }
@@ -905,7 +920,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   leading: const Icon(Icons.account_circle),
                   title: const Text('Войти через Google'),
                   subtitle: const Text('Не выполнен вход'),
-                  onTap: _isBusy ? null : _signInWithGoogle,
+                  onTap: _signInWithGoogle,
                 ),
         ),
         const SizedBox(height: 16),
@@ -1193,6 +1208,39 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   Future<void> _restoreFromFile() async {
     try {
+      // Web: путь к файлу (XFile.path) недоступен — читаем байты напрямую.
+      if (kIsWeb) {
+        final result = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: ['json'],
+          withData: true,
+        );
+        if (result == null || result.files.isEmpty) return;
+
+        final bytes = result.files.first.bytes;
+        if (bytes == null) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('❌ Не удалось прочитать файл')),
+          );
+          return;
+        }
+
+        setState(() => _isBusy = true);
+        final content = utf8.decode(bytes, allowMalformed: true);
+        final success = await widget.backupService.restoreFromJsonData(content);
+        if (!mounted) return;
+        setState(() => _isBusy = false);
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text(success
+                  ? '✅ Данные восстановлены! Перезапустите приложение.'
+                  : '❌ Ошибка восстановления')),
+        );
+        return;
+      }
+
       const XTypeGroup typeGroup = XTypeGroup(
         label: 'JSON',
         extensions: ['json'],
@@ -1215,6 +1263,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       }
     } catch (e) {
       if (!mounted) return;
+      setState(() => _isBusy = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('❌ Ошибка: $e')),
       );
@@ -1555,17 +1604,25 @@ class _SettingsScreenState extends State<SettingsScreen>
   Future<void> _restoreFromFirebase() async {
     setState(() => _isBusy = true);
 
-    final success = await widget.backupService.restoreFromFirebase();
-    if (!mounted) return;
+    try {
+      final success = await widget.backupService.restoreFromFirebase();
+      if (!mounted) return;
 
-    setState(() => _isBusy = false);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-          content: Text(success
-              ? '✅ Данные восстановлены! Перезапустите приложение.'
-              : '❌ Ошибка загрузки')),
-    );
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text(success
+                ? '✅ Данные восстановлены! Перезапустите приложение.'
+                : '❌ Ошибка загрузки')),
+      );
+    } catch (e) {
+      debugPrint('❌ Ошибка загрузки из Firebase: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('❌ Ошибка загрузки: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
   }
 
   void _showVersionHistory() async {
