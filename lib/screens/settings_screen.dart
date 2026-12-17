@@ -795,11 +795,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   Future<void> _checkAuth() async {
     final user = FirebaseAuth.instance.currentUser;
     print('🔍 SettingsScreen _checkAuth: user = ${user?.email ?? "null"}');
-    if (user != null) {
-      setState(() {
-        _userEmail = user.email;
-      });
-    }
+    if (!mounted) return;
+    setState(() {
+      _userEmail = user?.email;
+    });
   }
 
   Future<void> _loadVersion() async {
@@ -810,31 +809,74 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   Future<void> _signInWithGoogle() async {
+    if (_isBusy) return;
+    setState(() => _isBusy = true);
     try {
-      final GoogleSignInAccount? googleUser = await GoogleSignIn().signIn();
-      if (googleUser == null) return;
+      String? email;
+      if (kIsWeb) {
+        // Web: вход через всплывающее окно Google (popup).
+        final cred =
+            await FirebaseAuth.instance.signInWithPopup(GoogleAuthProvider());
+        email = cred.user?.email;
+      } else {
+        // Android: нативный Google Sign-In → обмен на credential Firebase.
+        final GoogleSignInAccount? googleUser = await GoogleSignIn().signIn();
+        if (googleUser == null) return;
 
-      final GoogleSignInAuthentication googleAuth =
-          await googleUser.authentication;
-      final credential = GoogleAuthProvider.credential(
-        accessToken: googleAuth.accessToken,
-        idToken: googleAuth.idToken,
-      );
+        final GoogleSignInAuthentication googleAuth =
+            await googleUser.authentication;
+        final credential = GoogleAuthProvider.credential(
+          accessToken: googleAuth.accessToken,
+          idToken: googleAuth.idToken,
+        );
 
-      await FirebaseAuth.instance.signInWithCredential(credential);
+        final cred =
+            await FirebaseAuth.instance.signInWithCredential(credential);
+        email = cred.user?.email ?? googleUser.email;
+      }
+
       if (!mounted) return;
 
       setState(() {
-        _userEmail = googleUser.email;
+        _userEmail = email;
       });
 
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('✅ Вы вошли как ${googleUser.email}')),
+        SnackBar(content: Text('✅ Вы вошли как ${email ?? 'пользователь'}')),
       );
+
+      // Сразу подтягиваем данные из облака, чтобы после входа на ПК
+      // подтянулись операции, сохранённые с телефона.
+      await _restoreFromFirebase();
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('❌ Ошибка: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _signOut() async {
+    try {
+      await FirebaseAuth.instance.signOut();
+      if (!kIsWeb) {
+        await GoogleSignIn().signOut();
+      }
+      if (!mounted) return;
+
+      setState(() {
+        _userEmail = null;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Вы вышли из аккаунта')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('❌ Ошибка выхода: $e')),
       );
     }
   }
@@ -848,12 +890,23 @@ class _SettingsScreenState extends State<SettingsScreen>
             style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
         const SizedBox(height: 16),
         Card(
-          child: ListTile(
-            leading: const Icon(Icons.account_circle),
-            title: const Text('Войти через Google'),
-            subtitle: Text(_userEmail ?? 'Не выполнен вход'),
-            onTap: _signInWithGoogle,
-          ),
+          child: _userEmail != null
+              ? ListTile(
+                  leading: const Icon(Icons.account_circle),
+                  title: Text(_userEmail!),
+                  subtitle: const Text('Вход выполнен'),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.logout),
+                    tooltip: 'Выйти',
+                    onPressed: _signOut,
+                  ),
+                )
+              : ListTile(
+                  leading: const Icon(Icons.account_circle),
+                  title: const Text('Войти через Google'),
+                  subtitle: const Text('Не выполнен вход'),
+                  onTap: _isBusy ? null : _signInWithGoogle,
+                ),
         ),
         const SizedBox(height: 16),
         Card(

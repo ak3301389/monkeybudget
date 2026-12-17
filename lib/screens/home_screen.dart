@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -41,7 +42,7 @@ class HomeScreen extends StatefulWidget {
   _HomeScreenState createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Account> accounts = [];
   List<Transaction> transactions = [];
   List<Category> expenseCategories = [];
@@ -57,6 +58,10 @@ class _HomeScreenState extends State<HomeScreen> {
   bool isDarkMode = false;
   int currentView = 0;
   bool _isPayNowBusy = false;
+  Timer? _syncDebounceTimer;
+  bool _isSaving = false;
+  bool _saveAgain = false;
+  bool _autoSyncBusy = false;
 
   /// Стиль кнопок «Из уведомлений» / «Из SMS» в диалоге операции.
   static final ButtonStyle _pickerButtonStyle = TextButton.styleFrom(
@@ -225,6 +230,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadData();
     _autoSync();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -232,6 +238,21 @@ class _HomeScreenState extends State<HomeScreen> {
       _checkPaymentNotifications();
       _checkPushListenerAccess();
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _syncDebounceTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Возврат в приложение — подтягиваем правки со второго устройства.
+    if (state == AppLifecycleState.resumed && mounted) {
+      _autoSync();
+    }
   }
 
   Future<void> _checkUpdates() async {
@@ -312,29 +333,50 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _autoSync() async {
+    if (_autoSyncBusy) return;
+    _autoSyncBusy = true;
     try {
-      await FirebaseAuth.instance
-          .authStateChanges()
-          .first
-          .timeout(const Duration(seconds: 3));
-    } catch (_) {}
+      try {
+        await FirebaseAuth.instance
+            .authStateChanges()
+            .first
+            .timeout(const Duration(seconds: 3));
+      } catch (_) {}
 
-    if (!mounted) return;
+      if (!mounted) return;
 
-    final hasUnsynced =
-        widget.storageService.getString('has_unsynced_changes') == 'true';
+      final hasUnsynced =
+          widget.storageService.getString('has_unsynced_changes') == 'true';
 
-    if (hasUnsynced) {
-      await _saveToFirebase();
-    }
+      if (hasUnsynced) {
+        // Сначала выгружаем локальные правки. Если выгрузка не удалась —
+        // облако не читаем, чтобы не затереть несохранённые изменения.
+        bool ok = false;
+        try {
+          ok = await widget.backupService.saveToFirebase();
+        } catch (e) {
+          debugPrint('❌ Ошибка сохранения в Firebase: $e');
+        }
+        if (ok) {
+          widget.storageService.setString('has_unsynced_changes', 'false');
+        } else {
+          debugPrint(
+              'Auto-sync: выгрузка не удалась, восстановление из облака пропущено');
+        }
+      } else {
+        // Невыгруженных правок нет — можно забрать облачную копию
+        // (restoreFromFirebase сам проверит, что облако новее).
+        final restored = await widget.backupService.restoreFromFirebase();
+        if (restored && mounted) {
+          _loadData();
+        }
+      }
 
-    final restored = await widget.backupService.restoreFromFirebase();
-    if (restored && mounted) {
-      _loadData();
-    }
-
-    if (mounted) {
-      _checkUpcomingPayments();
+      if (mounted) {
+        _checkUpcomingPayments();
+      }
+    } finally {
+      _autoSyncBusy = false;
     }
   }
 
@@ -2906,17 +2948,40 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   // ⭐ СОХРАНЕНИЕ В FIREBASE
-  Future<void> _saveToFirebase() async {
+  // Debounce ~600 мс: серия правок даёт одну выгрузку, без гонки delay-ов.
+  void _saveToFirebase() {
     widget.storageService.setString('has_unsynced_changes', 'true');
-    try {
-      await Future.delayed(const Duration(milliseconds: 500));
+    _syncDebounceTimer?.cancel();
+    _syncDebounceTimer =
+        Timer(const Duration(milliseconds: 600), _runFirebaseSave);
+  }
 
-      final ok = await widget.backupService.saveToFirebase();
-      if (ok) {
-        widget.storageService.setString('has_unsynced_changes', 'false');
-      }
+  Future<void> _runFirebaseSave() async {
+    if (_isSaving) {
+      // Во время сохранения пришли новые правки — повторим после завершения.
+      _saveAgain = true;
+      return;
+    }
+    _isSaving = true;
+    bool ok = false;
+    try {
+      ok = await widget.backupService.saveToFirebase();
     } catch (e) {
       debugPrint('❌ Ошибка сохранения в Firebase: $e');
+    } finally {
+      _isSaving = false;
+    }
+
+    // Флаг снимаем только при успешной выгрузке и если новых правок нет.
+    if (ok && !_saveAgain) {
+      widget.storageService.setString('has_unsynced_changes', 'false');
+    }
+
+    if (_saveAgain) {
+      _saveAgain = false;
+      _syncDebounceTimer?.cancel();
+      _syncDebounceTimer =
+          Timer(const Duration(milliseconds: 600), _runFirebaseSave);
     }
   }
 

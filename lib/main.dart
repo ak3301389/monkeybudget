@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -15,13 +16,22 @@ import 'splash_screen.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(
-    options: const FirebaseOptions(
-      apiKey: "AIzaSyD2DmbakbCQNhrCVRL2yodJoOqlnmPV9Ls",
-      appId: "1:259871148413:android:66431325894da2017de414",
-      messagingSenderId: "259871148413",
-      projectId: "myhomebuh-cc76a",
-      storageBucket: "myhomebuh-cc76a.firebasestorage.app",
-    ),
+    options: kIsWeb
+        ? const FirebaseOptions(
+            apiKey: "AIzaSyDC42qrULzPurQADfzGt0C6FBdkEx7M574",
+            authDomain: "myhomebuh-cc76a.firebaseapp.com",
+            appId: "1:259871148413:web:4353c3569dc210427de414",
+            messagingSenderId: "259871148413",
+            projectId: "myhomebuh-cc76a",
+            storageBucket: "myhomebuh-cc76a.firebasestorage.app",
+          )
+        : const FirebaseOptions(
+            apiKey: "AIzaSyD2DmbakbCQNhrCVRL2yodJoOqlnmPV9Ls",
+            appId: "1:259871148413:android:66431325894da2017de414",
+            messagingSenderId: "259871148413",
+            projectId: "myhomebuh-cc76a",
+            storageBucket: "myhomebuh-cc76a.firebasestorage.app",
+          ),
   );
 
   final notificationService = NotificationService();

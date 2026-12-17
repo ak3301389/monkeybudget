@@ -40,9 +40,15 @@ class BackupService {
   // Сохранение в Firebase
   Future<bool> saveToFirebase() async {
     try {
-      // Анонимный пользователь не может писать бэкап в облако.
-      if (_userId == 'anonymous') {
-        debugPrint('Firebase save skipped: anonymous user');
+      final isAnonymous = _userId == 'anonymous';
+      String? syncCode = storageService.getString('sync_code');
+      final hasLocalSyncCode = syncCode != null && syncCode.isNotEmpty;
+
+      // Анонимный пользователь может писать в облако только в зеркало
+      // sync_codes/{syncCode}, если код синхронизации уже задан на устройстве
+      // (например, на Web после входа по коду с телефона).
+      if (isAnonymous && !hasLocalSyncCode) {
+        debugPrint('Firebase save skipped: anonymous user without sync_code');
         return false;
       }
 
@@ -65,8 +71,7 @@ class BackupService {
       final transferCategoriesFull =
           (parsed['transfer_categories'] as List? ?? []).toList();
 
-      String? syncCode = storageService.getString('sync_code');
-      if (syncCode == null || syncCode.isEmpty) {
+      if (!isAnonymous && (syncCode == null || syncCode.isEmpty)) {
         final userDoc = await _firestore
             .collection('users')
             .doc(_userId)
@@ -82,6 +87,16 @@ class BackupService {
         storageService.setString('sync_code', syncCode);
       }
 
+      final rawSettings = parsed['settings'];
+      final settingsMap = rawSettings is Map
+          ? Map<String, dynamic>.from(rawSettings)
+          : <String, dynamic>{};
+      settingsMap['currency'] = storageService.getCurrency();
+      settingsMap['showNotifications'] = storageService.getShowNotifications();
+      settingsMap['isDarkMode'] = storageService.getIsDarkMode();
+
+      final updatedAt = DateTime.now().toUtc().toIso8601String();
+
       final Map<String, dynamic> payload = {
         'syncCode': syncCode,
         'ownerId': _userId,
@@ -95,25 +110,28 @@ class BackupService {
         'income_subcategories': parsed['income_subcategories'] ?? [],
         'transfer_subcategories': parsed['transfer_subcategories'] ?? [],
         'payments': parsed['payments'] ?? [],
+        'recurring_payments': parsed['recurring_payments'] ?? [],
         // Банки для перехвата push — настройка, переносится в облако.
         'user_banks': parsed['user_banks'] ?? [],
-        'settings': parsed['settings'] ?? {},
-        'updatedAt': DateTime.now().toIso8601String(),
+        'settings': settingsMap,
+        'updatedAt': updatedAt,
       };
 
-      // Обе записи (профиль пользователя и код синхронизации) — атомарно.
+      // Атомарно: профиль пользователя (если есть вход) и код синхронизации.
       final batch = _firestore.batch();
-      batch.set(
-          _firestore
-              .collection('users')
-              .doc(_userId)
-              .collection('data')
-              .doc('backup'),
-          payload);
+      if (!isAnonymous) {
+        batch.set(
+            _firestore
+                .collection('users')
+                .doc(_userId)
+                .collection('data')
+                .doc('backup'),
+            payload);
+      }
       batch.set(_firestore.collection('sync_codes').doc(syncCode), payload);
       await batch.commit();
 
-      storageService.setString('last_sync_at', payload['updatedAt'] as String);
+      storageService.setString('last_sync_at', updatedAt);
 
       return true;
     } catch (e) {
@@ -171,11 +189,30 @@ class BackupService {
   Future<bool> restoreFromFirebase() async {
     try {
       final data = await _getLatestCloudDoc();
-      if (data != null) {
-        await _applyCloudData(data);
-        return true;
+      if (data == null) return false;
+
+      // Не затираем локальные правки, которые ещё не улетели в облако.
+      if (storageService.getString('has_unsynced_changes') == 'true') {
+        debugPrint('Firebase restore skipped: local unsynced changes');
+        return false;
       }
-      return false;
+
+      // Загружаем только если облако новее локальной копии.
+      final cloudRaw = data['updatedAt'];
+      final cloudUpdatedAt =
+          cloudRaw != null ? DateTime.tryParse(cloudRaw.toString()) : null;
+      if (cloudUpdatedAt != null) {
+        final localRaw = storageService.getString('last_sync_at');
+        final localAt = localRaw != null ? DateTime.tryParse(localRaw) : null;
+        if (localAt != null &&
+            !cloudUpdatedAt.toUtc().isAfter(localAt.toUtc())) {
+          debugPrint('Firebase restore skipped: cloud is not newer');
+          return false;
+        }
+      }
+
+      await _applyCloudData(data);
+      return true;
     } catch (e) {
       debugPrint('Firebase restore error: $e');
       return false;
@@ -196,14 +233,22 @@ class BackupService {
             storageService.setCurrency(currency);
           }
         }
+        if (settings['showNotifications'] is bool) {
+          storageService
+              .setShowNotifications(settings['showNotifications'] as bool);
+        }
+        if (settings['isDarkMode'] is bool) {
+          storageService.setIsDarkMode(settings['isDarkMode'] as bool);
+        }
       }
     } catch (e) {
       debugPrint('Settings error: $e');
     }
 
     try {
-      final accounts = (data['accounts'] as List? ?? []);
-      if (accounts.isNotEmpty) {
+      // Пустой список применяем тоже: удаления должны доезжать до устройств.
+      if (data.containsKey('accounts')) {
+        final accounts = (data['accounts'] as List? ?? []);
         final list = accounts
             .whereType<Map>()
             .map((a) => models.Account.fromJson(Map<String, dynamic>.from(a)))
@@ -215,8 +260,8 @@ class BackupService {
     }
 
     try {
-      final transactions = (data['transactions'] as List? ?? []);
-      if (transactions.isNotEmpty) {
+      if (data.containsKey('transactions')) {
+        final transactions = (data['transactions'] as List? ?? []);
         final list = transactions
             .whereType<Map>()
             .map((t) =>
@@ -230,32 +275,26 @@ class BackupService {
 
     try {
       if (data['expense_categories'] != null) {
-        final list = (data['expense_categories'] as List)
+        final list = (data['expense_categories'] as List? ?? [])
             .whereType<Map>()
             .map((c) => models.Category.fromJson(Map<String, dynamic>.from(c)))
             .toList();
-        if (list.isNotEmpty) {
-          storageService.saveExpenseCategories(list);
-        }
+        storageService.saveExpenseCategories(list);
       }
       if (data['income_categories'] != null) {
-        final list = (data['income_categories'] as List)
+        final list = (data['income_categories'] as List? ?? [])
             .whereType<Map>()
             .map((c) => models.Category.fromJson(Map<String, dynamic>.from(c)))
             .toList();
-        if (list.isNotEmpty) {
-          storageService.saveIncomeCategories(list);
-        }
+        storageService.saveIncomeCategories(list);
       }
       if (data['transfer_categories'] != null) {
-        final list = (data['transfer_categories'] as List)
+        final list = (data['transfer_categories'] as List? ?? [])
             .whereType<Map>()
             .map((c) => models.Category.fromJson(Map<String, dynamic>.from(c)))
             .toList();
-        if (list.isNotEmpty) {
-          storageService.setString('transfer_categories',
-              jsonEncode(list.map((c) => c.toJson()).toList()));
-        }
+        storageService.setString('transfer_categories',
+            jsonEncode(list.map((c) => c.toJson()).toList()));
       }
       if (data['expense_categories'] == null && data['categories'] != null) {
         final categories = (data['categories'] as List? ?? [])
@@ -288,10 +327,11 @@ class BackupService {
     }
 
     try {
-      final expenseSubsRaw =
-          (data['expense_subcategories'] ?? data['subcategories']) as List? ??
-              [];
-      if (expenseSubsRaw.isNotEmpty) {
+      if (data.containsKey('expense_subcategories') ||
+          data.containsKey('subcategories')) {
+        final expenseSubsRaw =
+            (data['expense_subcategories'] ?? data['subcategories']) as List? ??
+                [];
         final list = expenseSubsRaw
             .whereType<Map>()
             .map((s) =>
@@ -300,8 +340,8 @@ class BackupService {
         storageService.saveExpenseSubCategories(list);
       }
 
-      final incomeSubsRaw = (data['income_subcategories'] as List? ?? []);
-      if (incomeSubsRaw.isNotEmpty) {
+      if (data.containsKey('income_subcategories')) {
+        final incomeSubsRaw = (data['income_subcategories'] as List? ?? []);
         final list = incomeSubsRaw
             .whereType<Map>()
             .map((s) =>
@@ -310,8 +350,8 @@ class BackupService {
         storageService.saveIncomeSubCategories(list);
       }
 
-      final transferSubsRaw = (data['transfer_subcategories'] as List? ?? []);
-      if (transferSubsRaw.isNotEmpty) {
+      if (data.containsKey('transfer_subcategories')) {
+        final transferSubsRaw = (data['transfer_subcategories'] as List? ?? []);
         final list = transferSubsRaw
             .whereType<Map>()
             .map((s) =>
@@ -325,8 +365,8 @@ class BackupService {
     }
 
     try {
-      final payments = (data['payments'] as List? ?? []);
-      if (payments.isNotEmpty) {
+      if (data.containsKey('payments')) {
+        final payments = (data['payments'] as List? ?? []);
         final list = payments
             .whereType<Map>()
             .map((p) => models.Payment.fromJson(Map<String, dynamic>.from(p)))
@@ -338,20 +378,32 @@ class BackupService {
     }
 
     try {
+      if (data.containsKey('recurring_payments')) {
+        final recurring = (data['recurring_payments'] as List? ?? []);
+        final list = recurring
+            .whereType<Map>()
+            .map((p) =>
+                models.RecurringPayment.fromJson(Map<String, dynamic>.from(p)))
+            .toList();
+        storageService.saveRecurringPayments(list);
+      }
+    } catch (e) {
+      debugPrint('Recurring payments error: $e');
+    }
+
+    try {
       // Банки для перехвата push (список задаётся в настройках).
       final rawBanks = data['user_banks'];
-      if (rawBanks is List && rawBanks.isNotEmpty) {
+      if (rawBanks is List) {
         final list = rawBanks
             .whereType<Map>()
             .map((b) => models.BankConfig.fromJson(Map<String, dynamic>.from(b)))
             .where((bank) => bank.packageName.isNotEmpty)
             .toList();
-        if (list.isNotEmpty) {
-          storageService.setString(
-            'user_banks',
-            jsonEncode(list.map((bank) => bank.toJson()).toList()),
-          );
-        }
+        storageService.setString(
+          'user_banks',
+          jsonEncode(list.map((bank) => bank.toJson()).toList()),
+        );
       }
     } catch (e) {
       debugPrint('User banks error: $e');
