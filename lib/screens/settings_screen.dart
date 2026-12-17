@@ -16,7 +16,6 @@ import '../widgets/bank_icon.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:google_sign_in/google_sign_in.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:local_auth_android/local_auth_android.dart';
 
@@ -48,9 +47,6 @@ class _SettingsScreenState extends State<SettingsScreen>
     with WidgetsBindingObserver {
   bool _isBusy = false;
 
-  /// Защита от повторного нажатия именно на «Войти через Google».
-  /// Не зависит от _isBusy, чтобы вход не блокировался другими операциями.
-  bool _googleSignInBusy = false;
   String _version = '';
   String? _userEmail;
 
@@ -86,7 +82,6 @@ class _SettingsScreenState extends State<SettingsScreen>
   void initState() {
     super.initState();
     _isBusy = false;
-    _googleSignInBusy = false;
     WidgetsBinding.instance.addObserver(this);
     _loadVersion();
     _checkAuth();
@@ -816,69 +811,229 @@ class _SettingsScreenState extends State<SettingsScreen>
     });
   }
 
-  Future<void> _signInWithGoogle() async {
-    // Блокируем только повторное нажатие на вход, а не по _isBusy.
-    if (_googleSignInBusy) return;
-    _googleSignInBusy = true;
+  /// Короткое уведомление внизу экрана (с проверкой mounted).
+  void _showAuthSnack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  /// Понятное сообщение об ошибке FirebaseAuth на русском.
+  String _authErrorText(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'wrong-password':
+      case 'invalid-credential':
+        return '❌ Неверный пароль';
+      case 'user-not-found':
+        return '❌ Пользователь с таким Email не найден';
+      case 'email-already-in-use':
+        return '❌ Этот Email уже зарегистрирован';
+      case 'weak-password':
+        return '❌ Слишком слабый пароль (минимум 6 символов)';
+      case 'invalid-email':
+        return '❌ Неверный формат Email';
+      case 'too-many-requests':
+        return '❌ Слишком много попыток входа. Попробуйте позже';
+      case 'network-request-failed':
+        return '❌ Нет соединения с интернетом';
+      case 'operation-not-allowed':
+        return '❌ Вход по Email не включён в Firebase Console';
+      default:
+        return '❌ Ошибка авторизации: ${e.message ?? e.code}';
+    }
+  }
+
+  /// Вход по Email и паролю (одинаково работает на Android и Web).
+  Future<void> _signInWithEmail(String email, String pass) async {
+    if (email.isEmpty || pass.isEmpty) {
+      _showAuthSnack('⚠️ Введите Email и пароль');
+      return;
+    }
     setState(() => _isBusy = true);
     try {
-      String? email;
-      if (kIsWeb) {
-        // Web: вход через всплывающее окно Google (popup).
-        final cred =
-            await FirebaseAuth.instance.signInWithPopup(GoogleAuthProvider());
-        email = cred.user?.email;
-      } else {
-        // Android: нативный Google Sign-In → обмен на credential Firebase.
-        final GoogleSignInAccount? googleUser = await GoogleSignIn().signIn();
-        if (googleUser == null) {
-          debugPrint('⚠️ Google Sign-In отменён (googleUser == null)');
-          return;
-        }
-
-        final GoogleSignInAuthentication googleAuth =
-            await googleUser.authentication;
-        final credential = GoogleAuthProvider.credential(
-          accessToken: googleAuth.accessToken,
-          idToken: googleAuth.idToken,
-        );
-
-        final cred =
-            await FirebaseAuth.instance.signInWithCredential(credential);
-        email = cred.user?.email ?? googleUser.email;
-      }
-
+      final cred = await FirebaseAuth.instance
+          .signInWithEmailAndPassword(email: email, password: pass);
       if (!mounted) return;
 
       setState(() {
-        _userEmail = email;
+        _userEmail = cred.user?.email;
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('✅ Вы вошли как ${email ?? 'пользователь'}')),
-      );
+      // Закрываем диалог входа.
+      Navigator.of(context).pop();
+      _showAuthSnack('✅ Вы вошли как ${_userEmail ?? 'пользователь'}');
 
-      // Сразу подтягиваем данные из облака, чтобы после входа на ПК
-      // подтянулись операции, сохранённые с телефона.
+      // Сразу подтягиваем данные из облака, чтобы после входа на другом
+      // устройстве подтянулись сохранённые операции.
       await _restoreFromFirebase();
+    } on FirebaseAuthException catch (e) {
+      debugPrint('❌ Ошибка входа по Email: ${e.code}');
+      _showAuthSnack(_authErrorText(e));
     } catch (e) {
-      debugPrint('❌ Ошибка входа через Google: $e');
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('❌ Ошибка входа: $e')),
-      );
+      debugPrint('❌ Ошибка входа по Email: $e');
+      _showAuthSnack('❌ Ошибка входа: $e');
     } finally {
-      _googleSignInBusy = false;
       if (mounted) setState(() => _isBusy = false);
     }
+  }
+
+  /// Регистрация по Email и паролю + выгрузка текущей базы в облако.
+  Future<void> _createAccountWithEmail(String email, String pass) async {
+    if (email.isEmpty || pass.isEmpty) {
+      _showAuthSnack('⚠️ Введите Email и пароль');
+      return;
+    }
+    setState(() => _isBusy = true);
+    try {
+      final cred = await FirebaseAuth.instance
+          .createUserWithEmailAndPassword(email: email, password: pass);
+      if (!mounted) return;
+
+      setState(() {
+        _userEmail = cred.user?.email;
+      });
+
+      // Закрываем диалог.
+      Navigator.of(context).pop();
+      _showAuthSnack('✅ Аккаунт создан: ${_userEmail ?? email}');
+
+      // Сразу выгружаем локальную базу в облако под новым аккаунтом.
+      try {
+        final saved = await widget.backupService.saveToFirebase();
+        _showAuthSnack(saved
+            ? '✅ Данные выгружены в облако'
+            : '⚠️ Не удалось выгрузить данные в облако');
+      } catch (e) {
+        debugPrint('❌ Ошибка выгрузки в Firebase: $e');
+        _showAuthSnack('⚠️ Данные не выгружены: $e');
+      }
+    } on FirebaseAuthException catch (e) {
+      debugPrint('❌ Ошибка регистрации по Email: ${e.code}');
+      _showAuthSnack(_authErrorText(e));
+    } catch (e) {
+      debugPrint('❌ Ошибка регистрации по Email: $e');
+      _showAuthSnack('❌ Ошибка регистрации: $e');
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  /// Отправка письма для сброса пароля на указанный Email.
+  Future<void> _sendPasswordResetEmail(String email) async {
+    if (email.isEmpty) {
+      _showAuthSnack('⚠️ Введите Email');
+      return;
+    }
+    setState(() => _isBusy = true);
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+      _showAuthSnack('✅ Письмо для сброса пароля отправлено на $email');
+    } on FirebaseAuthException catch (e) {
+      debugPrint('❌ Ошибка сброса пароля: ${e.code}');
+      _showAuthSnack(_authErrorText(e));
+    } catch (e) {
+      debugPrint('❌ Ошибка сброса пароля: $e');
+      _showAuthSnack('❌ Ошибка отправки письма: $e');
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  /// Диалог входа/регистрации по Email и паролю (Android + Web).
+  Future<void> _showEmailAuthDialog() async {
+    final emailCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    bool obscure = true;
+    bool busy = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            Future<void> run(Future<void> Function(String, String) op) async {
+              if (busy) return;
+              setDialogState(() => busy = true);
+              await op(emailCtrl.text.trim(), passCtrl.text);
+              if (dialogContext.mounted) setDialogState(() => busy = false);
+            }
+
+            return AlertDialog(
+              title: const Text('Вход по Email'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: emailCtrl,
+                    keyboardType: TextInputType.emailAddress,
+                    enabled: !busy,
+                    decoration: const InputDecoration(
+                      labelText: 'Email',
+                      prefixIcon: Icon(Icons.email),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: passCtrl,
+                    obscureText: obscure,
+                    enabled: !busy,
+                    decoration: InputDecoration(
+                      labelText: 'Пароль',
+                      prefixIcon: const Icon(Icons.lock),
+                      suffixIcon: IconButton(
+                        icon: Icon(obscure
+                            ? Icons.visibility
+                            : Icons.visibility_off),
+                        tooltip:
+                            obscure ? 'Показать пароль' : 'Скрыть пароль',
+                        onPressed: () =>
+                            setDialogState(() => obscure = !obscure),
+                      ),
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => _sendPasswordResetEmail(
+                              emailCtrl.text.trim()),
+                      child: const Text('Забыли пароль?'),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                if (busy)
+                  const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                OutlinedButton(
+                  onPressed: busy ? null : () => run(_createAccountWithEmail),
+                  child: const Text('Создать аккаунт'),
+                ),
+                ElevatedButton(
+                  onPressed: busy ? null : () => run(_signInWithEmail),
+                  child: const Text('Войти'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    emailCtrl.dispose();
+    passCtrl.dispose();
   }
 
   Future<void> _signOut() async {
     try {
       await FirebaseAuth.instance.signOut();
-      if (!kIsWeb) {
-        await GoogleSignIn().signOut();
-      }
       if (!mounted) return;
 
       setState(() {
@@ -918,9 +1073,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                 )
               : ListTile(
                   leading: const Icon(Icons.account_circle),
-                  title: const Text('Войти через Google'),
+                  title: const Text('Войти по Email'),
                   subtitle: const Text('Не выполнен вход'),
-                  onTap: _signInWithGoogle,
+                  trailing: const Icon(Icons.login),
+                  onTap: _showEmailAuthDialog,
                 ),
         ),
         const SizedBox(height: 16),
