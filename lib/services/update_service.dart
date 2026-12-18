@@ -18,19 +18,49 @@ class UpdateService {
       final currentBuild = int.tryParse(packageInfo.buildNumber) ?? 0;
       print('📱 Текущая версия: $currentVersion+$currentBuild');
 
+      final antiCache = DateTime.now().millisecondsSinceEpoch;
       final url = Uri.parse(
-        'https://api.github.com/repos/$repoOwner/$repoName/releases/latest',
+        'https://api.github.com/repos/$repoOwner/$repoName/releases/latest?t=$antiCache',
       );
       final response = await http.get(url, headers: {
         'Accept': 'application/vnd.github+json',
       });
 
-      if (response.statusCode != 200) {
-        print('❌ GitHub API вернул ${response.statusCode}');
-        return null;
-      }
+      Map<String, dynamic>? data;
 
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (response.statusCode == 200) {
+        data = jsonDecode(response.body) as Map<String, dynamic>;
+      } else {
+        print('❌ GitHub API вернул ${response.statusCode}, пробуем список релизов');
+        // Резервный вариант: берём первый релиз, который не draft и не prerelease
+        final fallbackUrl = Uri.parse(
+          'https://api.github.com/repos/$repoOwner/$repoName/releases?per_page=5&t=$antiCache',
+        );
+        final fallbackResponse = await http.get(fallbackUrl, headers: {
+          'Accept': 'application/vnd.github+json',
+        });
+
+        if (fallbackResponse.statusCode != 200) {
+          print('❌ GitHub API (список релизов) вернул ${fallbackResponse.statusCode}');
+          return null;
+        }
+
+        final releases = jsonDecode(fallbackResponse.body) as List;
+        for (final release in releases) {
+          final item = release as Map<String, dynamic>;
+          final isDraft = item['draft'] == true;
+          final isPrerelease = item['prerelease'] == true;
+          if (!isDraft && !isPrerelease) {
+            data = item;
+            break;
+          }
+        }
+
+        if (data == null) {
+          print('❌ Не найден подходящий релиз в списке');
+          return null;
+        }
+      }
       final tagName = data['tag_name'] as String?;
       final htmlUrl = data['html_url'] as String?;
       final body = data['body'] as String? ?? '';
@@ -43,18 +73,19 @@ class UpdateService {
 
       print('📦 Последний релиз: $tagName');
 
-      // Ищем APK-файл в assets
+      // Ищем установочный файл в assets: .exe для Windows, .apk для Android
+      final fileExtension = Platform.isWindows ? '.exe' : '.apk';
       String? apkUrl;
       for (var asset in assets) {
         final name = asset['name'] as String?;
-        if (name != null && name.endsWith('.apk')) {
+        if (name != null && name.endsWith(fileExtension)) {
           apkUrl = asset['browser_download_url'] as String?;
           break;
         }
       }
 
       if (apkUrl == null) {
-        print('❌ APK не найден в релизе');
+        print('❌ Файл $fileExtension не найден в релизе');
         return null;
       }
 
@@ -112,6 +143,55 @@ class UpdateService {
     void Function(int received, int total)? onProgress,
   }) async {
     try {
+      // Windows: тихое автообновление через Inno Setup
+      if (Platform.isWindows) {
+        final tempDir = await getTemporaryDirectory();
+        final setupPath = '${tempDir.path}/HomeBudget_Setup_update.exe';
+        final setupFile = File(setupPath);
+        if (await setupFile.exists()) {
+          await setupFile.delete();
+        }
+
+        final dio = Dio();
+        await dio.download(
+          apkUrl,
+          setupPath,
+          onReceiveProgress: onProgress,
+          options: Options(followRedirects: true, maxRedirects: 5),
+        );
+
+        if (!await setupFile.exists()) {
+          print('❌ Установщик не найден после скачивания');
+          return false;
+        }
+
+        // Проверяем, что скачанный файл — валидный exe (MZ-заголовок)
+        final fileSize = await setupFile.length();
+        final raf = await setupFile.open();
+        final header = await raf.read(2);
+        await raf.close();
+
+        if (fileSize < 1024 ||
+            header.length < 2 ||
+            header[0] != 0x4D ||
+            header[1] != 0x5A) {
+          await setupFile.delete();
+          print('❌ Скачанный файл не является валидным exe');
+          return false;
+        }
+
+        print('✅ Установщик скачан: $setupPath');
+        await Process.start(
+          setupPath,
+          ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'],
+          mode: ProcessStartMode.detached,
+        );
+
+        // Даём установщику время запуститься и закрываем текущее приложение
+        Future.delayed(const Duration(milliseconds: 300), () => exit(0));
+        return true;
+      }
+
       // 1. Папка для скачивания
       final dir = await getApplicationDocumentsDirectory();
       final filePath = '${dir.path}/update.apk';

@@ -25,6 +25,8 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
+CloseApplications=force
+CloseApplicationsFilter=home_budget.exe
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
@@ -40,4 +42,4 @@ Name: "{group}\Бухгалтерия"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\Бухгалтерия"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "Запустить Бухгалтерия"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Запустить Бухгалтерия"; Flags: nowait postinstall

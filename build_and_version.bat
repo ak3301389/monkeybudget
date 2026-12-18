@@ -232,7 +232,9 @@ if errorlevel 1 (
 REM ===== 8. GITHUB RELEASE =====
 echo.
 echo === GITHUB RELEASE ===
-gh release create v%new_major%.%new_minor%.%new_patch%+%build_num% "release\%apk_name%" --title "v%new_major%.%new_minor%.%new_patch%" --notes "%comment%"
+set RELEASE_FILES="release\%apk_name%"
+if exist "release\HomeBudget_Setup_v%VERSION%.exe" set RELEASE_FILES=%RELEASE_FILES% "release\HomeBudget_Setup_v%VERSION%.exe"
+gh release create v%new_major%.%new_minor%.%new_patch%+%build_num% %RELEASE_FILES% --title "v%new_major%.%new_minor%.%new_patch%" --notes "%comment%"
 if errorlevel 1 (
   echo RELEASE ERROR!
 ) else (
