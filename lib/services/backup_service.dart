@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models.dart' as models;
 import 'storage_service.dart';
@@ -19,7 +20,11 @@ class BackupService {
 
   BackupService(this.storageService);
 
-  Future<String> saveToPhone() async {
+  /// Сохраняет JSON-бэкап.
+  ///
+  /// Возвращает путь к файлу или `null`, если пользователь отменил
+  /// сохранение (диалог выбора файла на Windows).
+  Future<String?> saveToPhone() async {
     final data = storageService.exportAllData();
     final fileName = 'backup_${DateTime.now().millisecondsSinceEpoch}.json';
 
@@ -33,21 +38,45 @@ class BackupService {
       return webFileName;
     }
 
-    try {
-      final downloadsDir = Directory('/storage/emulated/0/Download');
-      if (!await downloadsDir.exists()) {
-        await downloadsDir.create(recursive: true);
-      }
-      final file = File('${downloadsDir.path}/$fileName');
-      await file.writeAsString(data);
-      return file.path;
-    } catch (_) {
-      final extDir = await getExternalStorageDirectory();
-      final fallbackDir = extDir ?? await getApplicationDocumentsDirectory();
-      final file = File('${fallbackDir.path}/$fileName');
+    // Windows Desktop: системный диалог «Сохранить как».
+    // Отмена диалога → null, файл не создаётся.
+    if (!kIsWeb && Platform.isWindows) {
+      final location = await getSaveLocation(
+        suggestedName: 'home_budget_backup.json',
+        acceptedTypeGroups: [
+          const XTypeGroup(label: 'JSON', extensions: ['json']),
+        ],
+      );
+      if (location == null) return null;
+      final file = File(location.path);
       await file.writeAsString(data);
       return file.path;
     }
+
+    // Android: общая папка «Загрузки», фолбэк — каталог приложения.
+    if (Platform.isAndroid) {
+      try {
+        final downloadsDir = Directory('/storage/emulated/0/Download');
+        if (!await downloadsDir.exists()) {
+          await downloadsDir.create(recursive: true);
+        }
+        final file = File('${downloadsDir.path}/$fileName');
+        await file.writeAsString(data);
+        return file.path;
+      } catch (_) {
+        final extDir = await getExternalStorageDirectory();
+        final fallbackDir = extDir ?? await getApplicationDocumentsDirectory();
+        final file = File('${fallbackDir.path}/$fileName');
+        await file.writeAsString(data);
+        return file.path;
+      }
+    }
+
+    // Остальные платформы (iOS и т.п.) — каталог документов приложения.
+    final docsDir = await getApplicationDocumentsDirectory();
+    final file = File('${docsDir.path}/$fileName');
+    await file.writeAsString(data);
+    return file.path;
   }
 
   // Сохранение в Firebase

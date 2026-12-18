@@ -93,6 +93,7 @@ if not defined build_num (
   goto :fail
 )
 set "new_ver=%new_major%.%new_minor%.%new_patch%+%build_num%"
+set "VERSION=%new_major%.%new_minor%.%new_patch%"
 
 set "comment="
 set /p "comment=Comment: "
@@ -173,6 +174,42 @@ if errorlevel 1 (
   echo Deployed to https://monkeybudget.web.app
 )
 
+REM ===== 6b. BUILD WINDOWS + INSTALLER =====
+echo.
+echo === BUILDING WINDOWS ===
+call D:\flutter\bin\flutter.bat build windows --release --no-tree-shake-icons
+if errorlevel 1 (
+  set "err=Windows build failed"
+  goto :fail
+)
+if not exist "build\windows\x64\runner\Release\home_budget.exe" (
+  set "err=Windows build output not found: build\windows\x64\runner\Release\home_budget.exe"
+  goto :fail
+)
+
+echo.
+echo === BUILDING WINDOWS INSTALLER ===
+set "ISCC="
+if exist "%ProgramFiles(x86)%\Inno Setup 7\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 7\ISCC.exe"
+if not defined ISCC if exist "%ProgramFiles%\Inno Setup 7\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 7\ISCC.exe"
+if not defined ISCC if exist "D:\Inno Setup 7\ISCC.exe" set "ISCC=D:\Inno Setup 7\ISCC.exe"
+if not defined ISCC if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+if not defined ISCC if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
+if not defined ISCC if exist "D:\Inno Setup 6\ISCC.exe" set "ISCC=D:\Inno Setup 6\ISCC.exe"
+if not defined ISCC for %%I in (ISCC.exe) do set "ISCC=%%~$PATH:I"
+if not defined ISCC (
+  echo Inno Setup 6 not found! Install it from https://jrsoftware.org/isdl.php
+  echo Then re-run: ISCC.exe /DMyAppVersion=%VERSION% windows_installer.iss
+) else (
+  echo Using compiler: %ISCC%
+  "%ISCC%" /DMyAppVersion=%VERSION% windows_installer.iss
+  if errorlevel 1 (
+    echo WINDOWS INSTALLER ERROR!
+  ) else (
+    echo Done! Installer: release\HomeBudget_Setup_v%VERSION%.exe
+  )
+)
+
 REM ===== 7. GIT PUSH =====
 echo.
 echo === GIT PUSH ===
@@ -206,6 +243,12 @@ echo.
 echo === ALL DONE ===
 echo APK: release\%apk_name%
 echo Web: https://monkeybudget.web.app
+echo Windows: release\HomeBudget_Setup_v%VERSION%.exe
+if exist "release\HomeBudget_Setup_v%VERSION%.exe" (
+  start "" explorer /select,"%CD%\release\HomeBudget_Setup_v%VERSION%.exe"
+) else (
+  start "" explorer "%CD%\release"
+)
 pause
 exit /b 0
 

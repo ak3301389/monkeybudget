@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
+import 'package:flutter/foundation.dart'
+    show debugPrint, defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'dart:io';
 import '../config/feature_flags.dart';
 import '../models.dart';
@@ -68,6 +69,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     padding: const EdgeInsets.symmetric(horizontal: 8),
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
   );
+
+  /// Перехват push и SMS-парсинг есть только на Android.
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  /// Windows Desktop: камера (mobile_scanner) не поддерживается.
+  bool get _isWindows =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
   final List<Map<String, String>> accountColors = [
     {'name': 'Бирюзовый', 'hex': '#00897B'},
@@ -256,6 +265,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _checkUpdates() async {
+    // Обновления APK проверяем только на Android
+    if (!_isAndroid) return;
     // В вебе обновления не проверяем — там приложение обновляется перезагрузкой
     if (kIsWeb) return;
     try {
@@ -917,7 +928,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       child: Wrap(
                         spacing: 4,
                         children: [
-                          if (!kIsWeb)
+                          if (_isAndroid)
                             TextButton.icon(
                               onPressed: () => _pickFromPush(
                                 dialogContext: context,
@@ -955,7 +966,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               style: _pickerButtonStyle,
                             ),
                           // SMS-путь скрыт флагом kSmsEnabled, код сохранён.
-                          if (kSmsEnabled && !kIsWeb)
+                          if (kSmsEnabled && _isAndroid)
                             TextButton.icon(
                               onPressed: () => _pickFromSms(
                                 dialogContext: context,
@@ -1332,15 +1343,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             children: [
               const Text('Выберите способ:'),
               const SizedBox(height: 16),
-              ElevatedButton.icon(
-                icon: const Icon(Icons.qr_code_scanner),
-                label: const Text('Сканировать камерой'),
-                onPressed: () {
-                  Navigator.pop(context);
-                  _scanWithCamera();
-                },
-              ),
-              const SizedBox(height: 8),
+              // На Windows камера недоступна — оставляем только вставку QR.
+              if (!_isWindows) ...[
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.qr_code_scanner),
+                  label: const Text('Сканировать камерой'),
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _scanWithCamera();
+                  },
+                ),
+                const SizedBox(height: 8),
+              ],
               ElevatedButton.icon(
                 icon: const Icon(Icons.paste),
                 label: const Text('Вставить QR-код'),
@@ -1362,6 +1376,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _scanWithCamera() async {
+    // Windows Desktop: камера не поддерживается — ввод текста QR.
+    if (_isWindows) {
+      _pasteQrCode();
+      return;
+    }
+
     final result = await Navigator.push<String>(
       context,
       MaterialPageRoute(
@@ -1597,7 +1617,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         border: const OutlineInputBorder(),
                       ),
                     ),
-                    if (!kIsWeb)
+                    if (_isAndroid)
                       Align(
                         alignment: Alignment.centerRight,
                         child: TextButton.icon(
@@ -3093,6 +3113,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   /// Выбор способа прикрепления чека и разбор QR (камера / вставка текста).
   Future<ReceiptData?> _pickReceiptQr(BuildContext dialogContext) async {
+    // Windows Desktop: mobile_scanner не поддерживает платформу, поэтому
+    // камеру не предлагаем — сразу открываем ввод текста QR.
+    if (_isWindows) {
+      final qrText = await _askQrText(dialogContext);
+      if (qrText == null || qrText.trim().isEmpty) return null;
+      return ScannerService().parseReceipt(qrText.trim());
+    }
+
     final method = await showDialog<String>(
       context: dialogContext,
       builder: (choiceContext) => AlertDialog(

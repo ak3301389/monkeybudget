@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show debugPrint, defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -25,17 +26,38 @@ void main() async {
             projectId: "myhomebuh-cc76a",
             storageBucket: "myhomebuh-cc76a.firebasestorage.app",
           )
-        : const FirebaseOptions(
-            apiKey: "AIzaSyD2DmbakbCQNhrCVRL2yodJoOqlnmPV9Ls",
-            appId: "1:259871148413:android:66431325894da2017de414",
-            messagingSenderId: "259871148413",
-            projectId: "myhomebuh-cc76a",
-            storageBucket: "myhomebuh-cc76a.firebasestorage.app",
-          ),
+        : defaultTargetPlatform == TargetPlatform.windows
+            // Windows Desktop: отдельного приложения в проекте нет, поэтому
+            // используем web-конфигурацию того же проекта Firebase.
+            ? const FirebaseOptions(
+                apiKey: "AIzaSyDC42qrULzPurQADfzGt0C6FBdkEx7M574",
+                authDomain: "myhomebuh-cc76a.firebaseapp.com",
+                appId: "1:259871148413:web:4353c3569dc210427de414",
+                messagingSenderId: "259871148413",
+                projectId: "myhomebuh-cc76a",
+                storageBucket: "myhomebuh-cc76a.firebasestorage.app",
+              )
+            : const FirebaseOptions(
+                apiKey: "AIzaSyD2DmbakbCQNhrCVRL2yodJoOqlnmPV9Ls",
+                appId: "1:259871148413:android:66431325894da2017de414",
+                messagingSenderId: "259871148413",
+                projectId: "myhomebuh-cc76a",
+                storageBucket: "myhomebuh-cc76a.firebasestorage.app",
+              ),
   );
 
-  final notificationService = NotificationService();
-  await notificationService.init();
+  // Локальные уведомления и перехват push есть только на Android:
+  // на Windows/Web плагинов нет → MissingPluginException.
+  final bool isAndroid =
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  if (isAndroid) {
+    try {
+      await NotificationService().init();
+    } catch (e) {
+      debugPrint('NotificationService.init skipped: $e');
+    }
+  }
 
   final prefs = await SharedPreferences.getInstance();
   final storageService = StorageService(prefs);
@@ -47,7 +69,16 @@ void main() async {
 
   // Возобновляем перехват push-уведомлений банков, если он был включён.
   // Не блокируем старт приложения: слушатель поднимается в фоне.
-  unawaited(PushListenerService.instance.resumeIfEnabled());
+  // Только Android: на остальных платформах сервиса перехвата нет.
+  if (isAndroid) {
+    unawaited(() async {
+      try {
+        await PushListenerService.instance.resumeIfEnabled();
+      } catch (e) {
+        debugPrint('PushListenerService.resumeIfEnabled skipped: $e');
+      }
+    }());
+  }
 
   runApp(MyApp(
     storageService: storageService,
@@ -87,7 +118,7 @@ class _MyAppState extends State<MyApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Домашняя бухгалтерия',
+      title: 'Бухгалтерия',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         primarySwatch: Colors.teal,

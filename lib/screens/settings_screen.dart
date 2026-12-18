@@ -1,5 +1,6 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
+import 'package:flutter/foundation.dart'
+    show debugPrint, defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
@@ -78,6 +79,10 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   PushListenerService get _push => PushListenerService.instance;
 
+  /// Перехват push, банки и биометрия доступны только на Android.
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   @override
   void initState() {
     super.initState();
@@ -113,6 +118,9 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   /// Читает состояние перехвата уведомлений из prefs.
   Future<void> _loadPushState() async {
+    // Перехват push есть только на Android — на других платформах секция
+    // скрыта, состояние не читаем.
+    if (!_isAndroid) return;
     final enabled = await _push.isListeningEnabled();
     final permission = await _push.hasPermission();
     final banks = await _push.enabledBanks();
@@ -835,6 +843,8 @@ class _SettingsScreenState extends State<SettingsScreen>
         return '❌ Слишком много попыток входа. Попробуйте позже';
       case 'network-request-failed':
         return '❌ Нет соединения с интернетом';
+      case 'timeout':
+        return '⏱️ Превышено время ожидания. Проверьте интернет';
       case 'operation-not-allowed':
         return '❌ Вход по Email не включён в Firebase Console';
       default:
@@ -843,15 +853,31 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   /// Вход по Email и паролю (одинаково работает на Android и Web).
-  Future<void> _signInWithEmail(String email, String pass) async {
+  Future<void> _signInWithEmail(
+    String email,
+    String pass, {
+    void Function(String msg)? onError,
+  }) async {
+    void reportError(String msg) {
+      if (onError != null) {
+        onError(msg);
+      } else {
+        _showAuthSnack(msg);
+      }
+    }
+
     if (email.isEmpty || pass.isEmpty) {
-      _showAuthSnack('⚠️ Введите Email и пароль');
+      reportError('⚠️ Введите Email и пароль');
       return;
     }
     setState(() => _isBusy = true);
     try {
       final cred = await FirebaseAuth.instance
-          .signInWithEmailAndPassword(email: email, password: pass);
+          .signInWithEmailAndPassword(email: email, password: pass)
+          .timeout(
+            const Duration(seconds: 15),
+            onTimeout: () => throw FirebaseAuthException(code: 'timeout'),
+          );
       if (!mounted) return;
 
       setState(() {
@@ -864,28 +890,49 @@ class _SettingsScreenState extends State<SettingsScreen>
 
       // Сразу подтягиваем данные из облака, чтобы после входа на другом
       // устройстве подтянулись сохранённые операции.
-      await _restoreFromFirebase();
+      try {
+        await _restoreFromFirebase().timeout(const Duration(seconds: 20));
+      } catch (e) {
+        debugPrint('❌ Ошибка загрузки из облака: $e');
+        _showAuthSnack('⚠️ Данные из облака не загружены');
+      }
     } on FirebaseAuthException catch (e) {
       debugPrint('❌ Ошибка входа по Email: ${e.code}');
-      _showAuthSnack(_authErrorText(e));
+      reportError(_authErrorText(e));
     } catch (e) {
       debugPrint('❌ Ошибка входа по Email: $e');
-      _showAuthSnack('❌ Ошибка входа: $e');
+      reportError('❌ Ошибка входа: $e');
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
   }
 
   /// Регистрация по Email и паролю + выгрузка текущей базы в облако.
-  Future<void> _createAccountWithEmail(String email, String pass) async {
+  Future<void> _createAccountWithEmail(
+    String email,
+    String pass, {
+    void Function(String msg)? onError,
+  }) async {
+    void reportError(String msg) {
+      if (onError != null) {
+        onError(msg);
+      } else {
+        _showAuthSnack(msg);
+      }
+    }
+
     if (email.isEmpty || pass.isEmpty) {
-      _showAuthSnack('⚠️ Введите Email и пароль');
+      reportError('⚠️ Введите Email и пароль');
       return;
     }
     setState(() => _isBusy = true);
     try {
       final cred = await FirebaseAuth.instance
-          .createUserWithEmailAndPassword(email: email, password: pass);
+          .createUserWithEmailAndPassword(email: email, password: pass)
+          .timeout(
+            const Duration(seconds: 15),
+            onTimeout: () => throw FirebaseAuthException(code: 'timeout'),
+          );
       if (!mounted) return;
 
       setState(() {
@@ -898,7 +945,9 @@ class _SettingsScreenState extends State<SettingsScreen>
 
       // Сразу выгружаем локальную базу в облако под новым аккаунтом.
       try {
-        final saved = await widget.backupService.saveToFirebase();
+        final saved = await widget.backupService
+            .saveToFirebase()
+            .timeout(const Duration(seconds: 20));
         _showAuthSnack(saved
             ? '✅ Данные выгружены в облако'
             : '⚠️ Не удалось выгрузить данные в облако');
@@ -908,10 +957,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       }
     } on FirebaseAuthException catch (e) {
       debugPrint('❌ Ошибка регистрации по Email: ${e.code}');
-      _showAuthSnack(_authErrorText(e));
+      reportError(_authErrorText(e));
     } catch (e) {
       debugPrint('❌ Ошибка регистрации по Email: $e');
-      _showAuthSnack('❌ Ошибка регистрации: $e');
+      reportError('❌ Ошибка регистрации: $e');
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
@@ -944,16 +993,34 @@ class _SettingsScreenState extends State<SettingsScreen>
     final passCtrl = TextEditingController();
     bool obscure = true;
     bool busy = false;
+    String? dialogError;
 
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
-            Future<void> run(Future<void> Function(String, String) op) async {
+            Future<void> run(
+              Future<void> Function(String, String,
+                      {void Function(String msg)? onError})
+                  op,
+            ) async {
               if (busy) return;
-              setDialogState(() => busy = true);
-              await op(emailCtrl.text.trim(), passCtrl.text);
+              setDialogState(() {
+                busy = true;
+                dialogError = null;
+              });
+              await op(
+                emailCtrl.text.trim(),
+                passCtrl.text,
+                onError: (msg) {
+                  if (!dialogContext.mounted) return;
+                  setDialogState(() {
+                    dialogError = msg;
+                    busy = false;
+                  });
+                },
+              );
               if (dialogContext.mounted) setDialogState(() => busy = false);
             }
 
@@ -990,6 +1057,20 @@ class _SettingsScreenState extends State<SettingsScreen>
                       ),
                     ),
                   ),
+                  if (dialogError != null) ...[
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        dialogError!,
+                        style: const TextStyle(
+                          color: Colors.red,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton(
@@ -1080,9 +1161,18 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ),
         ),
         const SizedBox(height: 16),
+        // Основные настройки — уведомления и валюта — в сворачиваемой карточке.
         Card(
-          child: Column(
+          clipBehavior: Clip.antiAlias,
+          child: ExpansionTile(
+            shape: const Border(),
+            collapsedShape: const Border(),
+            leading: const Icon(Icons.tune),
+            title: const Text('Основные'),
+            subtitle: const Text('Уведомления и валюта по умолчанию'),
+            initiallyExpanded: true,
             children: [
+              const Divider(height: 1),
               SwitchListTile(
                 secondary: const Icon(Icons.notifications),
                 title: const Text('Уведомления'),
@@ -1090,13 +1180,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 value: widget.showNotifications,
                 onChanged: widget.onNotificationsChanged,
               ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        Card(
-          child: Column(
-            children: [
+              const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.currency_exchange),
                 title: const Text('Валюта по умолчанию'),
@@ -1129,11 +1213,19 @@ class _SettingsScreenState extends State<SettingsScreen>
         ),
         const SizedBox(height: 16),
         // Перехват push-уведомлений работает только на Android, поэтому в Web
-        // мастер-тумблер, разрешение, список уведомлений и диагностику скрываем.
-        if (!kIsWeb) ...[
+        // и на Windows вся секция автопарсинга и банков скрыта.
+        if (_isAndroid) ...[
           Card(
-            child: Column(
+            clipBehavior: Clip.antiAlias,
+            child: ExpansionTile(
+              shape: const Border(),
+              collapsedShape: const Border(),
+              leading: const Icon(Icons.notifications_active),
+              title: const Text('Автопарсинг уведомлений и банки'),
+              subtitle: Text('Активных банков: ${_enabledBanks.length}'),
+              initiallyExpanded: false,
               children: [
+                const Divider(height: 1),
                 SwitchListTile(
                   secondary: const Icon(Icons.notifications_active),
                   title: const Text('Перехват push'),
@@ -1142,7 +1234,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   value: _pushEnabled,
                   onChanged: _pushBusy ? null : _togglePushListener,
                 ),
-                const Divider(),
+                const Divider(height: 1),
                 ListTile(
                   leading: Icon(
                     _pushPermission ? Icons.check_circle : Icons.lock_outline,
@@ -1157,7 +1249,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   trailing: const Icon(Icons.chevron_right),
                   onTap: _openNotificationAccess,
                 ),
-                const Divider(),
+                const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.inbox),
                   title: Text('Накопленные уведомления ($_pushCount)'),
@@ -1165,7 +1257,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   trailing: const Icon(Icons.chevron_right),
                   onTap: _showPushEvents,
                 ),
-                const Divider(),
+                const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.bug_report),
                   title: Text('Диагностика push ($_debugCount)'),
@@ -1174,14 +1266,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   trailing: const Icon(Icons.chevron_right),
                   onTap: _showPushDebug,
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          // Банки для перехвата также относятся к push — только Android.
-          Card(
-            child: Column(
-              children: [
+                const Divider(height: 1),
                 const ListTile(
                   leading: Icon(Icons.account_balance),
                   title: Text('Банки для перехвата'),
@@ -1211,49 +1296,55 @@ class _SettingsScreenState extends State<SettingsScreen>
                       const Text('packageName приложения банка и его счета'),
                   onTap: () => _showBankDialog(),
                 ),
+                const Divider(height: 1),
+                _receiptTokenTile(),
               ],
             ),
           ),
         ],
-        const SizedBox(height: 16),
-        Card(
-          child: ListTile(
-            leading: const Icon(Icons.receipt_long),
-            title: const Text('Токен API проверки чеков'),
-            subtitle: Text(
-              _receiptToken.isEmpty
-                  ? 'Не задан — из QR только сумма и реквизиты (ФН/ФД/ФП)'
-                  : 'Задан — по QR загружается список товаров (proverkacheka.com)',
-            ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: _editReceiptToken,
+        // На не-Android токен доступен отдельной карточкой: на Android он
+        // уже внутри секции «Автопарсинг уведомлений и банки».
+        if (!_isAndroid) ...[
+          const SizedBox(height: 16),
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: _receiptTokenTile(),
           ),
-        ),
+        ],
         const SizedBox(height: 16),
+        // Облако, файлы и защита входа — одна сворачиваемая секция.
         Card(
-          child: Column(
+          clipBehavior: Clip.antiAlias,
+          child: ExpansionTile(
+            shape: const Border(),
+            collapsedShape: const Border(),
+            leading: const Icon(Icons.cloud_outlined),
+            title: const Text('Облако и резервные копии'),
+            subtitle: const Text('Firebase, файлы, PIN-код и биометрия'),
+            initiallyExpanded: false,
             children: [
+              const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.cloud_upload),
                 title: const Text('Сохранить в Firebase'),
                 subtitle: const Text('Экспорт в облако'),
                 onTap: _isBusy ? null : () => _saveToFirebase(),
               ),
-              const Divider(),
+              const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.cloud_download),
                 title: const Text('Восстановить из Firebase'),
                 subtitle: const Text('Импорт из облака'),
                 onTap: _isBusy ? null : () => _restoreFromFirebase(),
               ),
-              const Divider(),
+              const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.key),
                 title: const Text('Ввести код синхронизации'),
                 subtitle: const Text('Подключиться к существующим данным'),
                 onTap: _enterSyncCode,
               ),
-              const Divider(),
+              const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.pin),
                 title: const Text('PIN-код'),
@@ -1270,10 +1361,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                     : null,
                 onTap: _setPin,
               ),
-              // Биометрия — только на мобильных платформах и только
+              // Биометрия — только на Android (local_auth) и только
               // при заданном PIN (он остаётся резервным входом).
-              if (!kIsWeb && _pinSet) ...[
-                const Divider(),
+              if (_isAndroid && _pinSet) ...[
+                const Divider(height: 1),
                 SwitchListTile(
                   secondary: const Icon(Icons.fingerprint),
                   title: const Text('Вход по биометрии'),
@@ -1282,20 +1373,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                   onChanged: _biometricBusy ? null : _toggleBiometric,
                 ),
               ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        Card(
-          child: Column(
-            children: [
+              const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.save),
                 title: const Text('Сохранить в файл'),
                 subtitle: const Text('Экспорт данных'),
                 onTap: _isBusy ? null : () => _saveToPhone(),
               ),
-              const Divider(),
+              const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.folder_open),
                 title: const Text('Восстановить из файла'),
@@ -1306,20 +1391,9 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
         const SizedBox(height: 16),
+        // Компактный нижний блок: о приложении, история версий, очистка.
         Card(
-          child: Column(
-            children: [
-              ListTile(
-                leading: const Icon(Icons.delete_forever, color: Colors.red),
-                title: const Text('Очистить все данные',
-                    style: TextStyle(color: Colors.red)),
-                onTap: () => _confirmClearAll(),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        Card(
+          clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
               ListTile(
@@ -1327,11 +1401,18 @@ class _SettingsScreenState extends State<SettingsScreen>
                 title: const Text('О приложении'),
                 subtitle: Text('Версия $_version'),
               ),
-              const Divider(),
+              const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.history),
                 title: const Text('История версий'),
                 onTap: _showVersionHistory,
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.delete_forever, color: Colors.red),
+                title: const Text('Очистить все данные',
+                    style: TextStyle(color: Colors.red)),
+                onTap: () => _confirmClearAll(),
               ),
             ],
           ),
@@ -1345,13 +1426,33 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
+  /// Пункт «Токен API проверки чеков»: на Android — внутри секции
+  /// автопарсинга, на остальных платформах — отдельной карточкой.
+  Widget _receiptTokenTile() {
+    return ListTile(
+      leading: const Icon(Icons.receipt_long),
+      title: const Text('Токен API проверки чеков'),
+      subtitle: Text(
+        _receiptToken.isEmpty
+            ? 'Не задан — из QR только сумма и реквизиты (ФН/ФД/ФП)'
+            : 'Задан — по QR загружается список товаров (proverkacheka.com)',
+      ),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: _editReceiptToken,
+    );
+  }
+
   Future<void> _saveToPhone() async {
     setState(() => _isBusy = true);
     try {
       final path = await widget.backupService.saveToPhone();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('✅ Сохранено: $path')),
+        SnackBar(
+          content: Text(path == null
+              ? 'Сохранение отменено'
+              : '✅ Сохранено: $path'),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -1570,6 +1671,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// сохранился бы и на устройстве без настроенного отпечатка вход с заставки
   /// каждый раз падал бы в PIN-диалог.
   Future<void> _toggleBiometric(bool value) async {
+    // Биометрия (local_auth) доступна только на Android.
+    if (!_isAndroid) return;
     // Повторное нажатие во время системного запроса игнорируем: иначе плагин
     // падает с ошибкой authInProgress.
     if (_biometricBusy) return;

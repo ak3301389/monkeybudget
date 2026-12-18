@@ -3,7 +3,7 @@ description: Домашняя бухгалтерия
 
 publish_to: 'none'
 
-version: 4.18.0+193
+version: 4.19.0+199
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
