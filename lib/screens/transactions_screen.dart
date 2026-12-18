@@ -782,6 +782,8 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     ReceiptData? editedReceipt = transaction.receipt;
     bool clearReceipt = false;
     bool receiptBusy = false;
+    // Исходное имя продавца из чека (для запоминания автозамены).
+    String rawReceiptStore = transaction.receipt?.storeName?.trim() ?? '';
 
     final categoriesList =
         isIncome ? widget.incomeCategories : widget.expenseCategories;
@@ -818,12 +820,14 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
               }
               if (data == null || !context.mounted) return;
               final receiptData = data;
+              final rawStore = receiptData.storeName?.trim() ?? '';
               setState(() {
                 editedReceipt = receiptData;
                 clearReceipt = false;
-                final store = receiptData.storeName?.trim() ?? '';
-                if (store.isNotEmpty && noteController.text.trim().isEmpty) {
-                  noteController.text = store;
+                rawReceiptStore = rawStore;
+                if (rawStore.isNotEmpty && noteController.text.trim().isEmpty) {
+                  noteController.text =
+                      widget.storageService.resolveMerchantAlias(rawStore);
                 }
               });
             }
@@ -1020,9 +1024,20 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                   child: const Text('Отмена'),
                 ),
                 ElevatedButton(
-                  onPressed: () {
+                  onPressed: () async {
                     final amount = _parseAmount(amountController.text);
                     if (amount <= 0 || selectedCategory == null) return;
+                    final finalNote = noteController.text.trim();
+                    // Запоминаем автозамену продавца, если пользователь
+                    // изменил название из чека на своё.
+                    if (rawReceiptStore.isNotEmpty &&
+                        finalNote.isNotEmpty &&
+                        finalNote.toLowerCase() !=
+                            rawReceiptStore.toLowerCase()) {
+                      await widget.storageService
+                          .saveMerchantAlias(rawReceiptStore, finalNote);
+                      if (!context.mounted) return;
+                    }
 
                     final fromCurrency =
                         getAccountCurrency(selectedAccountId, widget.accounts);
@@ -1034,7 +1049,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                       amount: amount,
                       category: selectedCategory!,
                       subCategory: selectedSubCategory,
-                      note: noteController.text.trim(),
+                      note: finalNote,
                       date: selectedDate,
                       accountId: selectedAccountId,
                       toAccountId: toAccountId,

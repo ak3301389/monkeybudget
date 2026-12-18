@@ -265,10 +265,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _checkUpdates() async {
-    // Обновления APK проверяем только на Android
-    if (!_isAndroid) return;
-    // В вебе обновления не проверяем — там приложение обновляется перезагрузкой
-    if (kIsWeb) return;
+    // Обновления проверяем на Android (APK) и Windows (EXE).
+    // В вебе обновления не проверяем — там приложение обновляется перезагрузкой.
+    if (kIsWeb || (!Platform.isAndroid && !Platform.isWindows)) return;
     try {
       final update = await UpdateService.checkForUpdate();
       if (update != null && mounted) {
@@ -818,6 +817,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // Прикреплённый чек и признак загрузки списка товаров из API.
     ReceiptData? attachedReceipt;
     bool receiptBusy = false;
+    // Исходное имя продавца из чека (для запоминания автозамены).
+    String rawReceiptStore = '';
     // Текст заметки, подставленный из push (считаем его «сырым»).
     String pushNoteText = '';
 
@@ -838,17 +839,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (data == null || !context.mounted) return;
               final receiptData = data;
               final noteText = noteController.text.trim();
+              final rawStore = receiptData.storeName?.trim() ?? '';
               setState(() {
                 attachedReceipt = receiptData;
+                rawReceiptStore = rawStore;
                 if (amountController.text.trim().isEmpty &&
                     receiptData.amount > 0) {
                   amountController.text =
                       _formatAmountForInput(receiptData.amount);
                 }
-                final store = receiptData.storeName?.trim() ?? '';
-                if (store.isNotEmpty &&
+                if (rawStore.isNotEmpty &&
                     (noteText.isEmpty || noteText == pushNoteText)) {
-                  noteController.text = store;
+                  noteController.text = widget.storageService
+                      .resolveMerchantAlias(rawStore);
                 }
               });
             }
@@ -1247,9 +1250,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   child: const Text('Отмена'),
                 ),
                 ElevatedButton(
-                  onPressed: () {
+                  onPressed: () async {
                     final amount = _parseAmount(amountController.text);
                     if (amount <= 0 || selectedCategory == null) return;
+                    final finalNote = noteController.text.trim();
+                    // Запоминаем автозамену продавца, если пользователь
+                    // изменил название из чека на своё.
+                    if (rawReceiptStore.isNotEmpty &&
+                        finalNote.isNotEmpty &&
+                        finalNote.toLowerCase() !=
+                            rawReceiptStore.toLowerCase()) {
+                      await widget.storageService
+                          .saveMerchantAlias(rawReceiptStore, finalNote);
+                      if (!context.mounted) return;
+                    }
                     final categories =
                         isIncome ? incomeCategories : expenseCategories;
                     final categoryExists =
@@ -1463,7 +1477,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     final amountController = TextEditingController(
         text: data.amount > 0 ? _formatAmountForInput(data.amount) : '');
-    final storeName = data.storeName?.trim() ?? '';
+    // Исходное имя продавца из чека и его автозамена из словаря.
+    final rawReceiptStore = data.storeName?.trim() ?? '';
+    final resolvedStore =
+        widget.storageService.resolveMerchantAlias(rawReceiptStore);
     String selectedAccount = accounts.first.id;
     String selectedCategory = expenseCategories.first.name;
 
@@ -1513,16 +1530,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     onPressed: () => Navigator.pop(context),
                     child: const Text('Отмена')),
                 ElevatedButton(
-                  onPressed: () {
+                  onPressed: () async {
                     final amount = _parseAmount(amountController.text);
                     if (amount <= 0) return;
+                    final finalNote =
+                        resolvedStore.isNotEmpty ? resolvedStore : 'Из чека';
+                    if (rawReceiptStore.isNotEmpty &&
+                        finalNote.trim().isNotEmpty &&
+                        finalNote.trim().toLowerCase() !=
+                            rawReceiptStore.toLowerCase()) {
+                      await widget.storageService
+                          .saveMerchantAlias(rawReceiptStore, finalNote.trim());
+                      if (!context.mounted) return;
+                    }
 
                     _addTransaction(Transaction(
                       id: DateTime.now().toString(),
                       amount: amount,
                       category: selectedCategory,
                       isIncome: false,
-                      note: storeName.isNotEmpty ? storeName : 'Из чека',
+                      note: finalNote,
                       date: data.dateTime ?? DateTime.now(),
                       accountId: selectedAccount,
                       receipt: data,

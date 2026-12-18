@@ -91,6 +91,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
   /// а если его нет — откатываемся на `SystemNavigator.pop()`/`exit(0)`.
   void _scheduleCloseApp() {
     if (kIsWeb) return;
+    // Windows: UpdateService.downloadAndInstall сам завершает процесс (exit(0))
+    // после запуска установщика — MethodChannel и SystemNavigator.pop не нужны.
+    if (Platform.isWindows) return;
 
     // Задержка нужна, чтобы Intent установщика гарантированно стартовал
     // и система успела вывести его на передний план.

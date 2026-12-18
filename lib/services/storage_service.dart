@@ -5,6 +5,9 @@ import '../models.dart';
 class StorageService {
   final SharedPreferences prefs;
 
+  /// Словарь автозамен названий магазинов из QR-чеков (JSON-map).
+  static const String merchantAliasesKey = 'merchant_aliases';
+
   StorageService(this.prefs);
 
   // Сохранение счетов
@@ -159,6 +162,62 @@ class StorageService {
   bool getIsDarkMode() => prefs.getBool('isDarkMode') ?? false;
   void setIsDarkMode(bool value) => prefs.setBool('isDarkMode', value);
 
+  // ============================================================
+  // АВТОЗАМЕНЫ МАГАЗИНОВ ИЗ ЧЕКОВ (merchant_aliases)
+  // ============================================================
+
+  /// Словарь замен: нормализованное имя продавца -> пользовательское название.
+  Map<String, String> getMerchantAliases() {
+    final raw = prefs.getString(merchantAliasesKey);
+    if (raw == null || raw.isEmpty) return <String, String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return <String, String>{};
+      final result = <String, String>{};
+      decoded.forEach((key, value) {
+        if (value == null) return;
+        final normalizedKey = key.toString().trim().toLowerCase();
+        final normalizedValue = value.toString().trim();
+        if (normalizedKey.isNotEmpty && normalizedValue.isNotEmpty) {
+          result[normalizedKey] = normalizedValue;
+        }
+      });
+      return result;
+    } catch (_) {
+      // Битый JSON в хранилище — не роняем приложение.
+      return <String, String>{};
+    }
+  }
+
+  /// Сохраняет замену: rawName -> customName (ключ в нижнем регистре).
+  Future<void> saveMerchantAlias(String rawName, String customName) async {
+    final key = rawName.trim().toLowerCase();
+    final value = customName.trim();
+    if (key.isEmpty || value.isEmpty) return;
+    if (key == value.toLowerCase()) return;
+    final aliases = getMerchantAliases();
+    aliases[key] = value;
+    await prefs.setString(merchantAliasesKey, jsonEncode(aliases));
+  }
+
+  /// Удаляет замену по ключу.
+  Future<void> removeMerchantAlias(String key) async {
+    final normalizedKey = key.trim().toLowerCase();
+    if (normalizedKey.isEmpty) return;
+    final aliases = getMerchantAliases();
+    if (aliases.remove(normalizedKey) != null) {
+      await prefs.setString(merchantAliasesKey, jsonEncode(aliases));
+    }
+  }
+
+  /// Возвращает пользовательское название продавца или исходное, если замены нет.
+  String resolveMerchantAlias(String rawName) {
+    final key = rawName.trim().toLowerCase();
+    if (key.isEmpty) return rawName;
+    final aliases = getMerchantAliases();
+    return aliases[key] ?? rawName;
+  }
+
   // Полный экспорт данных
   String exportAllData() {
     final transferCatsJson = getString('transfer_categories');
@@ -184,6 +243,8 @@ class StorageService {
       'payments': loadPayments().map((p) => p.toJson()).toList(),
       // Реестр банков для перехвата push (настройка из UI).
       'user_banks': _loadUserBanks(),
+      // Автозамены названий магазинов из QR-чеков.
+      'merchant_aliases': getMerchantAliases(),
       'settings': {
         'currency': getCurrency(),
         'showNotifications': getShowNotifications(),
@@ -341,6 +402,21 @@ class StorageService {
       pending.add(() => setString(key, encoded));
     }
 
+    // АВТОЗАМЕНЫ МАГАЗИНОВ ИЗ ЧЕКОВ
+    if (data['merchant_aliases'] is Map) {
+      final aliases = <String, String>{};
+      (data['merchant_aliases'] as Map).forEach((key, value) {
+        if (value == null) return;
+        final normalizedKey = key.toString().trim().toLowerCase();
+        final normalizedValue = value.toString().trim();
+        if (normalizedKey.isNotEmpty && normalizedValue.isNotEmpty) {
+          aliases[normalizedKey] = normalizedValue;
+        }
+      });
+      final encoded = jsonEncode(aliases);
+      pending.add(() => setString(merchantAliasesKey, encoded));
+    }
+
     // Подкатегории из облака (общий формат)
     if (data['subcategories'] != null) {
       final subs = (data['subcategories'] as List)
@@ -390,6 +466,7 @@ class StorageService {
     prefs.remove('income_subcategories');
     prefs.remove('recurring_payments');
     prefs.remove('payments');
+    prefs.remove(merchantAliasesKey);
   }
 
   String? loadLastAccountId() => prefs.getString('last_account_id');

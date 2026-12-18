@@ -12,8 +12,10 @@ import '../services/bank_registry_service.dart';
 import '../services/push_listener_service.dart';
 import '../services/scanner_service.dart';
 import '../services/storage_service.dart';
+import '../services/update_service.dart';
 import '../utils/money.dart';
 import '../widgets/bank_icon.dart';
+import '../widgets/update_dialog.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -47,6 +49,9 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen>
     with WidgetsBindingObserver {
   bool _isBusy = false;
+
+  /// Флаг проверки обновлений из пункта «Проверить обновления».
+  bool _updateChecking = false;
 
   String _version = '';
   String? _userEmail;
@@ -1132,6 +1137,65 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
   }
 
+  /// Диалог со списком автозамен названий магазинов из QR-чеков.
+  Future<void> _showMerchantAliases() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (builderContext, setDialogState) {
+            final aliases = widget.storageService.getMerchantAliases();
+            final entries = aliases.entries.toList()
+              ..sort((a, b) => a.key.compareTo(b.key));
+            return AlertDialog(
+              title: const Text('Автозамены магазинов'),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: entries.isEmpty
+                    ? const Text(
+                        'Правил пока нет: измените название из чека '
+                        'при сохранении операции.',
+                      )
+                    : ListView(
+                        shrinkWrap: true,
+                        children: [
+                          for (final entry in entries)
+                            ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(
+                                '${entry.key} → ${entry.value}',
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                              trailing: IconButton(
+                                icon: const Icon(Icons.delete_outline,
+                                    size: 20),
+                                tooltip: 'Удалить',
+                                onPressed: () async {
+                                  await widget.storageService
+                                      .removeMerchantAlias(entry.key);
+                                  if (!mounted) return;
+                                  setState(() {});
+                                  setDialogState(() {});
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('Закрыть'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListView(
@@ -1207,6 +1271,16 @@ class _SettingsScreenState extends State<SettingsScreen>
                         widget.onCurrencyChanged(value.first),
                   ),
                 ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.store_mall_directory_outlined),
+                title: const Text('Автозамены магазинов'),
+                subtitle: Text(
+                  'Правил: ${widget.storageService.getMerchantAliases().length}',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _showMerchantAliases,
               ),
             ],
           ),
@@ -1406,6 +1480,19 @@ class _SettingsScreenState extends State<SettingsScreen>
                 leading: const Icon(Icons.history),
                 title: const Text('История версий'),
                 onTap: _showVersionHistory,
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.system_update_rounded),
+                title: const Text('Проверить обновления'),
+                trailing: _updateChecking
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : null,
+                onTap: _updateChecking ? null : _checkUpdates,
               ),
               const Divider(height: 1),
               ListTile(
@@ -1881,6 +1968,41 @@ class _SettingsScreenState extends State<SettingsScreen>
       );
     } finally {
       if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  /// Ручная проверка обновлений: показывает диалог обновления либо SnackBar,
+  /// если установлена последняя версия (checkForUpdate вернул null).
+  Future<void> _checkUpdates() async {
+    if (_updateChecking) return;
+    setState(() => _updateChecking = true);
+    try {
+      final update = await UpdateService.checkForUpdate();
+      if (!mounted) return;
+      if (update != null) {
+        showDialog(
+          context: context,
+          builder: (context) => UpdateDialog(
+            version: update['version'],
+            buildNumber: update['build'],
+            url: update['url'],
+            apkUrl: update['apkUrl'],
+            notes: update['notes'],
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Установлена последняя версия')),
+        );
+      }
+    } catch (e) {
+      debugPrint('❌ Ошибка проверки обновлений: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('❌ Ошибка проверки обновлений: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _updateChecking = false);
     }
   }
 
